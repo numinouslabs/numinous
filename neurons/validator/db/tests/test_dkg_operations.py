@@ -40,6 +40,8 @@ def make_question(question_id: str, round_id: str) -> DkgQuestionModel:
         counterparty_id=None,
         counterparty=None,
         relationship=None,
+        relation=None,
+        horizon_end_at=datetime(2026, 11, 13, 0, 0, tzinfo=timezone.utc),
     )
 
 
@@ -768,7 +770,7 @@ class TestDkgDatabaseOperations:
         ]
         assert await dkg_operations.get_miners_count() == 2
 
-    async def test_upsert_miners_updates_the_ip_and_blocktime_of_a_known_miner(
+    async def test_upsert_miners_updates_a_known_miner(
         self, dkg_operations: DkgDatabaseOperations, db_client: DatabaseClient
     ):
         await dkg_operations.upsert_miners(
@@ -776,11 +778,11 @@ class TestDkgDatabaseOperations:
         )
 
         await dkg_operations.upsert_miners(
-            [("1", MINER, "ip9", "2026-10-05T00:00:00+00:00", 200, "ip9", 200)]
+            [("1", MINER, "ip9", "2026-10-01T14:29:48+00:00", 200, "ip9", 200)]
         )
 
         rows = await db_client.many("SELECT node_ip, registered_date, blocktime FROM miners")
-        assert [tuple(row) for row in rows] == [("ip9", "2026-10-01T14:30:00+00:00", 200)]
+        assert [tuple(row) for row in rows] == [("ip9", "2026-10-01T14:29:48+00:00", 200)]
 
     async def test_the_same_hotkey_under_another_uid_is_another_miner_row(
         self, dkg_operations: DkgDatabaseOperations
@@ -808,7 +810,11 @@ class TestDkgDatabaseOperations:
         )
 
         assert await dkg_operations.get_current_miners() == [
-            DkgMinerModel(miner_uid=1, miner_hotkey=MINER)
+            DkgMinerModel(
+                miner_uid=1,
+                miner_hotkey=MINER,
+                registered_date=datetime(2026, 10, 1, 14, 30, tzinfo=timezone.utc),
+            )
         ]
 
     async def test_vacuum_database_runs_on_a_migrated_db(

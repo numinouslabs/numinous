@@ -140,7 +140,10 @@ class TestCurrentMiners:
         self, dkg_operations: DkgDatabaseOperations, db_client: DatabaseClient
     ):
         await db_client.insert_many(
-            "INSERT INTO miners (miner_uid, miner_hotkey, blocktime) VALUES (?, ?, ?)",
+            """
+                INSERT INTO miners (miner_uid, miner_hotkey, blocktime, registered_date)
+                VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00')
+            """,
             [
                 ("1", "5MinerHotkey", 200),
                 ("2", "5OtherMinerHotkey", 200),
@@ -151,8 +154,16 @@ class TestCurrentMiners:
         miners = await dkg_operations.get_current_miners()
 
         assert sorted(miners, key=lambda miner: miner.miner_uid) == [
-            DkgMinerModel(miner_uid=1, miner_hotkey="5MinerHotkey"),
-            DkgMinerModel(miner_uid=2, miner_hotkey="5OtherMinerHotkey"),
+            DkgMinerModel(
+                miner_uid=1,
+                miner_hotkey="5MinerHotkey",
+                registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            ),
+            DkgMinerModel(
+                miner_uid=2,
+                miner_hotkey="5OtherMinerHotkey",
+                registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+            ),
         ]
 
     async def test_no_current_miners_before_the_first_sync(
@@ -180,6 +191,8 @@ class TestForecastPoints:
                     counterparty_id=None,
                     counterparty=None,
                     relationship=None,
+                    relation=None,
+                    horizon_end_at=datetime(2026, 11, 12, tzinfo=timezone.utc),
                 )
                 for question_id in QUESTIONS
             ],

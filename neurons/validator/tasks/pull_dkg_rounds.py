@@ -29,6 +29,8 @@ def _question_models(closed_round: DkgRoundResponse) -> list[DkgQuestionModel]:
             relationship=(
                 json.dumps(question.relationship.model_dump()) if question.relationship else None
             ),
+            relation=question.relation,
+            horizon_end_at=question.horizon_end_at,
         )
         for question in closed_round.questions
     ]

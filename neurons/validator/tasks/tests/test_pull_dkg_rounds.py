@@ -40,6 +40,8 @@ def make_round(round_id: str, deadline_day: int) -> DkgRoundResponse:
                 relationship=DkgQuestionRelationship(
                     head="TSMC", relation="SUPPLIES", tail="Apple"
                 ),
+                relation="SUPPLIES",
+                horizon_end_at=datetime(2026, 11, deadline_day - 3, 0, 0, tzinfo=timezone.utc),
             ),
             DkgQuestionResponse(
                 id=f"{round_id}-question-2",
@@ -48,6 +50,8 @@ def make_round(round_id: str, deadline_day: int) -> DkgRoundResponse:
                 counterparty_id=None,
                 counterparty=None,
                 relationship=None,
+                relation=None,
+                horizon_end_at=datetime(2026, 11, deadline_day, 0, 0, tzinfo=timezone.utc),
             ),
         ],
     )
@@ -162,15 +166,20 @@ class TestPullDkgRounds:
             call("round-1", 1000),
         ]
         questions = await db_client.many(
-            "SELECT question_id, counterparty, relationship FROM dkg_questions ORDER BY question_id"
+            """
+                SELECT question_id, counterparty, relationship, relation, horizon_end_at
+                FROM dkg_questions ORDER BY question_id
+            """
         )
         assert [tuple(row) for row in questions] == [
             (
                 "round-1-question-1",
                 "TSMC",
                 json.dumps({"head": "TSMC", "relation": "SUPPLIES", "tail": "Apple"}),
+                "SUPPLIES",
+                "2026-11-10T00:00:00Z",
             ),
-            ("round-1-question-2", None, None),
+            ("round-1-question-2", None, None, None, "2026-11-13T00:00:00Z"),
         ]
         stored_hashes = await dkg_operations.get_forecast_hashes(
             ["round-1-question-1", "round-1-question-2"]

@@ -20,6 +20,9 @@ class QuestionResponse(BaseModel):
     counterparty_id: str | None
     counterparty: str | None
     relationship: KnownRelationship | None
+    relation: str | None
+    place_id: str | None
+    place: str | None
     horizon_end_at: datetime
 
 

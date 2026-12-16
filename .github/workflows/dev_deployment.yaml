@@ -76,7 +76,7 @@ jobs:
           cd /root/infinite_games_dev
           git checkout develop
           git pull --rebase
-          aws ecr get-login-password --region us-east-2 | docker login --username AWS --password-stdin "${{ vars.AWS_ECR_PREFIX }}"
+          aws ecr get-login-password --region ${{ secrets.AWS_ECR_REGION }} | docker login --username AWS --password-stdin "${{ vars.AWS_ECR_PREFIX }}"
           docker pull ${{ vars.AWS_ECR_PREFIX }}/infinite-games:neuron-dev-latest
           cp -r /root/validator-db-develop /root/validator-db-develop-backup
           export AWS_DEFAULT_REGION=${{ secrets.AWS_ECR_REGION }}

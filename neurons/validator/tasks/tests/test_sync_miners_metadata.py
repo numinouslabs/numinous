@@ -1,10 +1,12 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from freezegun import freeze_time
 
 from neurons.validator.db.client import DatabaseClient
 from neurons.validator.db.dkg_operations import DkgDatabaseOperations
-from neurons.validator.tasks.sync_miners_metadata import SyncMinersMetadata
+from neurons.validator.tasks.sync_miners_metadata import SyncMinersMetadata, registered_at
 from neurons.validator.utils.logger.logger import NuminousLogger
 
 
@@ -148,11 +150,12 @@ class TestSyncMinersMetadataProperties:
 
 
 class TestSyncMinersMetadataRun:
-    def _neuron(self, uid: int, hotkey: str, axon: str | None):
+    def _neuron(self, uid: int, hotkey: str, axon: str | None, block_at_registration: int = 100):
         neuron = MagicMock()
         neuron.uid = uid
         neuron.hotkey = hotkey
         neuron.axon = axon
+        neuron.block_at_registration = block_at_registration
         return neuron
 
     def _patched_subtensor(self, metagraph: MagicMock) -> tuple[MagicMock, AsyncMock]:
@@ -200,6 +203,46 @@ class TestSyncMinersMetadataRun:
             await db_client.many("SELECT miner_uid, node_ip FROM miners ORDER BY miner_uid")
         )
         assert stored_ips == {"0": "192.168.1.1", "1": "192.168.1.2", "2": "192.168.1.3"}
+
+    def test_a_miner_registered_when_the_chain_was_at_its_registration_block(self):
+        moment = datetime(2026, 12, 14, 15, 0, tzinfo=timezone.utc)
+
+        assert registered_at(moment, 12_345, 12_345) == moment
+        assert registered_at(moment, 12_345, 12_045) == moment - timedelta(hours=1)
+        assert registered_at(moment, 12_345, 12_345 - 7_200) == moment - timedelta(days=1)
+
+    async def test_run_stores_when_each_miner_registered_on_the_chain(
+        self, db_client: DatabaseClient
+    ):
+        dkg_operations = DkgDatabaseOperations(db_client=db_client)
+        task = SyncMinersMetadata(
+            interval_seconds=300.0,
+            dkg_operations=dkg_operations,
+            netuid=99,
+            network="test",
+            logger=MagicMock(spec=NuminousLogger),
+        )
+        first_seen = datetime(2026, 12, 14, 15, 0, tzinfo=timezone.utc)
+        metagraph = MagicMock()
+        metagraph.block = 12_345
+        metagraph.neurons = [
+            self._neuron(0, "hotkey0", None, block_at_registration=12_045),
+            self._neuron(1, "hotkey1", None, block_at_registration=12_345 - 7_200),
+        ]
+        subtensor, _ = self._patched_subtensor(metagraph)
+        with patch("neurons.validator.tasks.sync_miners_metadata.Subtensor", subtensor):
+            with freeze_time(first_seen):
+                await task.run()
+            metagraph.block = 12_345 + 300
+            with freeze_time(first_seen + timedelta(hours=1)):
+                await task.run()
+
+        miners = await dkg_operations.get_current_miners()
+
+        assert {miner.miner_hotkey: miner.registered_date for miner in miners} == {
+            "hotkey0": first_seen - timedelta(hours=1),
+            "hotkey1": first_seen - timedelta(days=1),
+        }
 
     async def test_run_stores_unserved_axons_with_zero_ip(self, db_client: DatabaseClient):
         logger = MagicMock(spec=NuminousLogger)

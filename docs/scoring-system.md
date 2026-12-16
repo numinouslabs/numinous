@@ -128,6 +128,29 @@ The event stays paid for as long as validators keep its data (90 days): a later 
 
 A statement judged `VOID` (see [Reasons](#reasons)) earns nothing, costs nothing and is left out of `n_q`, like a voided repeat.
 
+## Closed questions
+
+A closed question names one act: who, which relation, to whom and, for some, where. You answer it with only a `distribution`. It is asked again in every round until it ends (its `horizon_end_at`, 30 days after the round that first asked it) or until its act is reported.
+
+An answer is scored like a statement, against the house's numbers for that act, with these differences:
+
+- **Only the days up to the question's end count.** The numbers are read from the deadline of the round the answer was sent in. With `D_q` full days between that deadline and the question's end (at most 30), the sums of the formulas above run over days 1 to `D_q`, and an act reported after the end counts as not appeared. The division is still by 30, so an answer sent with fewer days left weighs less.
+- **While the act has not been reported**, the answer is scored one day at a time and capped at 0, as any statement that has not appeared.
+- **When the act is reported**, the answer is scored in full with its real outcome day. Its points are **not shared**: every miner keeps its own, whatever the number of miners with points above 0.
+- **When the question ends with no act reported**, the answer is scored in full as "did not appear" and **the cap no longer applies**: a miner who gave the act less chance than the house did earns.
+- **Every round counts.** The same question answered in ten rounds is ten scored answers, each a bundle of one statement. [De-duplication](#de-duplication-a-news-event-pays-you-once) does not apply to them.
+- **An act reported before a round's deadline** leaves that round's answers out (`VOID`): they earn nothing and cost nothing. The answers of earlier rounds are scored on it.
+
+### A missing answer
+
+Every miner is expected to answer every closed question of a round. Once a closed question of a round has its result, a miner **registered before that round's deadline** that has no scored answer on it gets:
+
+```text
+points = min( 0, the lowest points any registered miner got on that question in that round )
+```
+
+No forecast, an **invalid** forecast and one that **fails a validator check** are the same: none is a scored answer. There are no such points while the question is still waiting, nor on a round left out as `VOID`. Registration is the moment the miner registered on the chain.
+
 ## The formula
 
 For each question `q` you answer, you send a **bundle** `Q_q` of statements (what `numi submit` calls a forecast). Each bundle earns:
@@ -224,7 +247,7 @@ Validators compute credits every day using a **15:00 UTC cutoff**. Waiting state
 | `ONLY_RUMOURED` | not correct, at the horizon end | News in the window reported it only as talks or a rumour |
 | `NOTHING_REPORTED` | not correct, at the horizon end | Nothing new about the parties was reported in the window |
 | `NO_MATCH` | not correct, at the horizon end | There was news about the parties, but none of it is the stated act |
-| `VOID` | neither | The only reports that fit are rumours or do not confirm who carried it out: 0 points and not counted |
+| `VOID` | neither | The only reports that fit are rumours or do not confirm who carried it out; or, on a closed question, the act was reported before this round's deadline: 0 points and not counted |
 
 Until the horizon end, a statement that could still come true keeps waiting.
 

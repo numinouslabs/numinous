@@ -39,11 +39,27 @@ ROUND = {
             "counterparty_id": None,
             "counterparty": None,
             "relationship": None,
+            "relation": None,
+            "place_id": None,
+            "place": None,
             "horizon_end_at": "2026-10-14T01:00:00Z",
             "a_field_added_later": "kept",
-        }
+        },
+        {
+            "id": "7c0b3d52-6a1e-4f0d-9d0f-2b1f5c8e4a11",
+            "entity_id": "5b1d7f0e-2c43-4a6b-8f19-0d2e6a7c9b33",
+            "entity": "Israel",
+            "counterparty_id": "9e4a1c2d-7b56-4d8e-a0f3-6c5b4a3d2e11",
+            "counterparty": "Syria",
+            "relationship": None,
+            "relation": "SHELLS",
+            "place_id": "3f2a9c1e-8d47-4b60-9a15-7e6c2d0b4f88",
+            "place": "Beit Jan",
+            "horizon_end_at": "2026-10-14T01:00:00Z",
+        },
     ],
 }
+CLOSED_QUESTION_ID = ROUND["questions"][1]["id"]
 
 DISTRIBUTION_LENGTH = 31
 
@@ -296,6 +312,14 @@ class TestMinerClient:
         assert current.questions[0].horizon_end_at == datetime(2026, 10, 14, 1, tzinfo=timezone.utc)
         assert current.horizon_end_at == datetime(2026, 10, 15, 1, tzinfo=timezone.utc)
 
+    def test_a_closed_question_names_its_relation_and_its_place(self):
+        with patch("neurons.miner.client.httpx.get") as get:
+            get.return_value = response(200, "https://backend/api/v3/dkg/questions", json=ROUND)
+            asked_open, asked_closed = MinerClient("test", HOTKEY).get_round().questions
+
+        assert (asked_open.relation, asked_open.place) == (None, None)
+        assert (asked_closed.relation, asked_closed.place) == ("SHELLS", "Beit Jan")
+
     def test_no_round_accepting(self):
         url = f"{BACKENDS['test'].url}/api/v3/dkg/questions"
         not_found = response(404, url, json={"detail": "no round is accepting forecasts"})
@@ -416,6 +440,17 @@ FORECAST = {
 RECEIPT_KEY = Keypair.create_from_seed("0x" + "07" * 32)
 
 
+CLOSED_SCHEMA = {
+    "type": "object",
+    "additionalProperties": False,
+    "required": ["version", "distribution"],
+    "properties": {
+        "version": {"const": 3},
+        "distribution": SCHEMA["properties"]["statements"]["items"]["properties"]["distribution"],
+    },
+}
+
+
 class StandInBackend:
     def __init__(self):
         self.reveal_round = timelock.current_round() + 1000
@@ -426,6 +461,8 @@ class StandInBackend:
         path = url.removeprefix(BACKENDS["test"].url)
         if path == "/api/v3/dkg/forecasts/schema":
             return response(200, url, json=SCHEMA)
+        if path == "/api/v3/dkg/forecasts/schema/closed":
+            return response(200, url, json=CLOSED_SCHEMA)
         if self.answer == "no round":
             return response(404, url, json={"detail": "no round is accepting forecasts"})
         return response(200, url, json=ROUND | {"reveal_round": self.reveal_round})
@@ -522,6 +559,41 @@ class TestSubmit:
 
         assert error.value.errors[0].path == "statements"
         assert backend.posted == []
+
+    def test_a_closed_question_is_answered_with_only_the_distribution(
+        self, backend: StandInBackend
+    ):
+        answer = {"version": 3, "distribution": day_one_or_never(0.2)}
+
+        MinerClient("test", HOTKEY).submit(CLOSED_QUESTION_ID, answer)
+
+        [(_, content, _)] = backend.posted
+        assert json.loads(content)["question_id"] == CLOSED_QUESTION_ID
+
+    def test_statements_are_not_sent_to_a_closed_question(self, backend: StandInBackend):
+        with pytest.raises(ForecastNotValid) as error:
+            MinerClient("test", HOTKEY).submit(CLOSED_QUESTION_ID, FORECAST)
+
+        assert "'distribution' is a required property" in [
+            invalid.message for invalid in error.value.errors
+        ]
+        assert backend.posted == []
+
+    def test_only_a_distribution_is_not_sent_to_an_open_question(self, backend: StandInBackend):
+        answer = {"version": 3, "distribution": day_one_or_never(0.2)}
+
+        with pytest.raises(ForecastNotValid):
+            MinerClient("test", HOTKEY).submit(QUESTION_ID, answer)
+
+        assert backend.posted == []
+
+    def test_the_schema_of_a_question(self, backend: StandInBackend):
+        client = MinerClient("test", HOTKEY)
+
+        assert client.get_schema_of(QUESTION_ID) == SCHEMA
+        assert client.get_schema_of(CLOSED_QUESTION_ID) == CLOSED_SCHEMA
+        with pytest.raises(NotAQuestionOfTheRound):
+            client.get_schema_of(str(uuid.uuid4()))
 
     def test_a_forecast_too_large_once_sealed_is_not_sent(self, backend: StandInBackend):
         with patch("neurons.miner.client.SEALED_FORECAST_MAX_BYTES", 100):
