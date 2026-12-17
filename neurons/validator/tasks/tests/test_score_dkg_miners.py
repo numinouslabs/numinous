@@ -27,13 +27,26 @@ from neurons.validator.tasks.score_dkg_miners import (
     _credit,
     _distribution_credits,
     _last_scoring_moment,
+    _missing_answer_credits,
 )
 from neurons.validator.utils.common.distribution_scoring import statement_points
 from neurons.validator.utils.logger.logger import NuminousLogger
 
-MINER = DkgMinerModel(miner_uid=1, miner_hotkey="5MinerHotkey")
-OTHER_MINER = DkgMinerModel(miner_uid=2, miner_hotkey="5OtherMinerHotkey")
-IDLE_MINER = DkgMinerModel(miner_uid=3, miner_hotkey="5IdleMinerHotkey")
+MINER = DkgMinerModel(
+    miner_uid=1,
+    miner_hotkey="5MinerHotkey",
+    registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+)
+OTHER_MINER = DkgMinerModel(
+    miner_uid=2,
+    miner_hotkey="5OtherMinerHotkey",
+    registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+)
+IDLE_MINER = DkgMinerModel(
+    miner_uid=3,
+    miner_hotkey="5IdleMinerHotkey",
+    registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+)
 NOW = datetime(2026, 10, 20, 15, 10, tzinfo=timezone.utc)
 MOMENT = datetime(2026, 10, 20, 15, 0, tzinfo=timezone.utc)
 
@@ -74,10 +87,33 @@ def statement_of(
         miner_hotkey=miner.miner_hotkey,
         question_id=question_id,
         deadline_at=deadline_at,
+        closed=False,
+        horizon_end_at=deadline_at + timedelta(days=30),
+        judged=appeared_at is not None,
         distribution=json.dumps(distribution),
         baseline=json.dumps(baseline) if baseline else None,
         appeared_at=appeared_at,
         event_id=event_id or its_own_event,
+    )
+
+
+def closed_answer_of(
+    miner: DkgMinerModel,
+    question_id: str,
+    distribution: list[float],
+    appeared_at: datetime | None = None,
+    judged: bool = True,
+    days_to_the_end: int = 30,
+    event_id: str | None = None,
+) -> DkgDistributionStatementModel:
+    return statement_of(
+        miner, question_id, distribution, appeared_at, event_id=event_id
+    ).model_copy(
+        update={
+            "closed": True,
+            "horizon_end_at": DEADLINE + timedelta(days=days_to_the_end),
+            "judged": judged,
+        }
     )
 
 
@@ -368,7 +404,11 @@ class TestAStatementThatHasNotAppeared:
 
 LATE = [0.0] * 29 + [0.5, 0.5]
 LATE_POINTS = (HOUSE_ERRORS_WHEN_IT_APPEARS_ON_DAY_TWO - (28 * 1.0 + 0.25)) / 30
-THIRD_MINER = DkgMinerModel(miner_uid=4, miner_hotkey="5ThirdMinerHotkey")
+THIRD_MINER = DkgMinerModel(
+    miner_uid=4,
+    miner_hotkey="5ThirdMinerHotkey",
+    registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+)
 
 
 def right_through(
@@ -493,7 +533,11 @@ class TestAnEventSharedAmongMiners:
         }
 
     def test_a_miner_no_longer_registered_takes_no_share_and_earns_nothing(self):
-        gone = DkgMinerModel(miner_uid=9, miner_hotkey="5Gone")
+        gone = DkgMinerModel(
+            miner_uid=9,
+            miner_hotkey="5Gone",
+            registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
         statements = [
             right_through(MINER, "event-1"),
             right_through(OTHER_MINER, "event-1"),
@@ -512,7 +556,11 @@ class TestAnEventSharedAmongMiners:
         ]
 
     def test_a_hotkey_registered_again_under_another_uid_does_not_share_with_its_old_uid(self):
-        registered_again = DkgMinerModel(miner_uid=99, miner_hotkey=MINER.miner_hotkey)
+        registered_again = DkgMinerModel(
+            miner_uid=99,
+            miner_hotkey=MINER.miner_hotkey,
+            registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
         statements = [right_through(MINER, "event-1"), right_through(registered_again, "event-1")]
         registered = {(registered_again.miner_uid, registered_again.miner_hotkey)}
 
@@ -532,9 +580,23 @@ class TestAnEventSharedAmongMiners:
         dkg_operations.get_distribution_statements.return_value = [
             right_through(MINER, "event-1"),
             right_through(OTHER_MINER, "event-1"),
-            right_through(DkgMinerModel(miner_uid=9, miner_hotkey="5Gone"), "event-1"),
+            right_through(
+                DkgMinerModel(
+                    miner_uid=9,
+                    miner_hotkey="5Gone",
+                    registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                ),
+                "event-1",
+            ),
             right_through(MINER, "event-2", question_id="question-2"),
-            right_through(DkgMinerModel(miner_uid=9, miner_hotkey="5Gone"), "event-2"),
+            right_through(
+                DkgMinerModel(
+                    miner_uid=9,
+                    miner_hotkey="5Gone",
+                    registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                ),
+                "event-2",
+            ),
         ]
         logger = MagicMock(spec=NuminousLogger)
         task = ScoreDkgMiners(interval_seconds=300.0, dkg_operations=dkg_operations, logger=logger)
@@ -550,6 +612,209 @@ class TestAnEventSharedAmongMiners:
         extra = logger.info.call_args.kwargs["extra"]
         assert extra["distribution_forecasts"] == 3
         assert extra["distribution_credits"] == pytest.approx(2 * EARLY_POINTS)
+
+
+class TestAClosedQuestion:
+    def test_a_waiting_yes_loses_for_each_day_passed_without_the_act(self):
+        waiting = closed_answer_of(MINER, "question-1", EARLY, judged=False)
+        miner_errors = 0.2**2 + 0.7**2 + 3 * 0.8**2
+        house_errors = 0.05**2 + 0.1**2 + 3 * 0.15**2
+
+        assert credits_per_miner([waiting], MOMENT) == {
+            (1, "5MinerHotkey"): pytest.approx((house_errors - miner_errors) / 30)
+        }
+
+    def test_a_waiting_no_does_not_earn_before_the_end(self):
+        waiting = closed_answer_of(MINER, "question-1", [0.0] * 30 + [1.0], judged=False)
+
+        assert credits_per_miner([waiting], MOMENT) == {(1, "5MinerHotkey"): 0.0}
+
+    def test_a_waiting_answer_stops_losing_at_the_end_of_its_question(self):
+        ended = closed_answer_of(MINER, "question-1", EARLY, judged=False, days_to_the_end=3)
+        miner_errors = 0.2**2 + 0.7**2 + 0.8**2
+        house_errors = 0.05**2 + 0.1**2 + 0.15**2
+
+        assert credits_per_miner([ended], MOMENT) == {
+            (1, "5MinerHotkey"): pytest.approx((house_errors - miner_errors) / 30)
+        }
+
+    def test_every_miner_right_is_paid_in_full(self):
+        answers = [
+            closed_answer_of(miner, "question-1", EARLY, APPEARED_ON_DAY_TWO, event_id="event-1")
+            for miner in (MINER, OTHER_MINER)
+        ]
+        in_full = statement_points(EARLY, HOUSE, 2)
+
+        assert in_full > 0
+        assert credits_per_miner(answers, MOMENT) == {
+            (1, "5MinerHotkey"): pytest.approx(in_full),
+            (2, "5OtherMinerHotkey"): pytest.approx(in_full),
+        }
+
+    def test_a_right_no_is_paid_at_the_end(self):
+        said_no = closed_answer_of(MINER, "question-1", [0.0] * 30 + [1.0])
+        house_errors = 0.05**2 + 0.1**2 + 28 * 0.15**2
+
+        assert credits_per_miner([said_no], MOMENT) == {
+            (1, "5MinerHotkey"): pytest.approx(house_errors / 30)
+        }
+
+    def test_a_wrong_yes_loses_at_the_end(self):
+        said_yes = closed_answer_of(MINER, "question-1", EARLY)
+
+        assert credits_per_miner([said_yes], MOMENT)[(1, "5MinerHotkey")] < 0
+
+    def test_only_the_days_up_to_the_end_of_the_question_are_scored(self):
+        asked_late = closed_answer_of(MINER, "question-1", EARLY, days_to_the_end=3)
+        miner_errors = 0.2**2 + 0.7**2 + 0.8**2
+        house_errors = 0.05**2 + 0.1**2 + 0.15**2
+
+        assert credits_per_miner([asked_late], MOMENT) == {
+            (1, "5MinerHotkey"): pytest.approx((house_errors - miner_errors) / 30)
+        }
+
+    def test_an_act_reported_after_the_end_did_not_appear(self):
+        after_the_end = DEADLINE + timedelta(days=5)
+        said_no = closed_answer_of(
+            MINER, "question-1", [0.0] * 30 + [1.0], after_the_end, days_to_the_end=3
+        )
+        house_errors = 0.05**2 + 0.1**2 + 0.15**2
+
+        assert credits_per_miner([said_no], MOMENT) == {
+            (1, "5MinerHotkey"): pytest.approx(house_errors / 30)
+        }
+
+    def test_an_answer_without_a_house_earns_nothing(self):
+        unpriced = closed_answer_of(MINER, "question-1", EARLY, APPEARED_ON_DAY_TWO).model_copy(
+            update={"baseline": None}
+        )
+
+        assert credits_per_miner([unpriced], MOMENT) == {(1, "5MinerHotkey"): 0.0}
+
+    def test_closed_answers_do_not_take_a_share_of_an_open_statement(self):
+        statements = [
+            statement_of(MINER, "question-1", EARLY, APPEARED_ON_DAY_TWO, event_id="event-1"),
+            closed_answer_of(
+                OTHER_MINER, "question-2", EARLY, APPEARED_ON_DAY_TWO, event_id="event-1"
+            ),
+        ]
+        in_full = statement_points(EARLY, HOUSE, 2)
+
+        assert credits_per_miner(statements, MOMENT) == {
+            (1, "5MinerHotkey"): pytest.approx(in_full),
+            (2, "5OtherMinerHotkey"): pytest.approx(in_full),
+        }
+
+
+def penalties(
+    statements: list[DkgDistributionStatementModel], *registered: DkgMinerModel
+) -> dict[tuple[int, str], list[float]]:
+    missing: dict[tuple[int, str], list[float]] = {}
+    for miner, credit in _missing_answer_credits(
+        statements,
+        MOMENT,
+        {(miner.miner_uid, miner.miner_hotkey): miner.registered_date for miner in registered},
+    ):
+        missing.setdefault(miner, []).append(credit)
+    return missing
+
+
+SAID_NO = [0.0] * 30 + [1.0]
+A_WRONG_YES = (0.05**2 + 0.1**2 + 28 * 0.15**2 - (0.2**2 + 0.7**2 + 28 * 0.8**2)) / 30
+
+
+class TestAMissingAnswer:
+    def test_a_miner_who_did_not_answer_gets_the_worst_points_of_those_who_did(self):
+        answers = [
+            closed_answer_of(MINER, "question-1", SAID_NO),
+            closed_answer_of(OTHER_MINER, "question-1", EARLY),
+        ]
+
+        assert A_WRONG_YES < 0
+        assert penalties(answers, MINER, OTHER_MINER, IDLE_MINER) == {
+            (3, "5IdleMinerHotkey"): [pytest.approx(A_WRONG_YES)]
+        }
+
+    def test_nothing_is_earned_by_not_answering_when_every_answer_was_good(self):
+        answers = [closed_answer_of(MINER, "question-1", SAID_NO)]
+
+        assert penalties(answers, MINER, IDLE_MINER) == {(3, "5IdleMinerHotkey"): [0.0]}
+
+    def test_no_penalty_while_the_question_waits(self):
+        waiting = [closed_answer_of(MINER, "question-1", EARLY, judged=False)]
+
+        assert penalties(waiting, MINER, IDLE_MINER) == {}
+
+    def test_no_penalty_on_an_open_question(self):
+        opened = [statement_of(MINER, "question-1", EARLY, APPEARED_ON_DAY_TWO)]
+
+        assert penalties(opened, MINER, IDLE_MINER) == {}
+
+    def test_each_question_missed_is_its_own_penalty(self):
+        answers = [
+            closed_answer_of(MINER, "question-1", EARLY),
+            closed_answer_of(MINER, "question-2", EARLY),
+            closed_answer_of(OTHER_MINER, "question-1", SAID_NO),
+        ]
+
+        assert penalties(answers, MINER, OTHER_MINER, IDLE_MINER) == {
+            (2, "5OtherMinerHotkey"): [pytest.approx(A_WRONG_YES)],
+            (3, "5IdleMinerHotkey"): [pytest.approx(A_WRONG_YES)] * 2,
+        }
+
+    def test_an_answer_in_one_round_does_not_cover_the_next_round(self):
+        asked_again = [
+            closed_answer_of(MINER, "asked-day-1", EARLY),
+            closed_answer_of(OTHER_MINER, "asked-day-1", EARLY),
+            closed_answer_of(MINER, "asked-day-2", EARLY),
+        ]
+
+        assert penalties(asked_again, MINER, OTHER_MINER) == {
+            (2, "5OtherMinerHotkey"): [pytest.approx(A_WRONG_YES)]
+        }
+
+    def test_a_miner_registered_after_the_deadline_is_not_penalised(self):
+        answers = [closed_answer_of(MINER, "question-1", EARLY)]
+        just_before = IDLE_MINER.model_copy(
+            update={"registered_date": DEADLINE - timedelta(seconds=1)}
+        )
+        at_the_deadline = THIRD_MINER.model_copy(update={"registered_date": DEADLINE})
+
+        assert penalties(answers, MINER, just_before, at_the_deadline) == {
+            (3, "5IdleMinerHotkey"): [pytest.approx(A_WRONG_YES)]
+        }
+
+    def test_the_answer_of_a_miner_no_longer_registered_does_not_set_the_penalty(self):
+        gone = DkgMinerModel(
+            miner_uid=9,
+            miner_hotkey="5Gone",
+            registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
+        answers = [
+            closed_answer_of(gone, "question-1", EARLY),
+            closed_answer_of(MINER, "question-1", SAID_NO),
+        ]
+
+        assert penalties(answers, MINER, IDLE_MINER) == {(3, "5IdleMinerHotkey"): [0.0]}
+
+    def test_a_question_only_miners_no_longer_registered_answered_has_no_penalty(self):
+        gone = DkgMinerModel(
+            miner_uid=9,
+            miner_hotkey="5Gone",
+            registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
+
+        assert penalties([closed_answer_of(gone, "question-1", EARLY)], MINER) == {}
+
+    def test_an_answer_without_a_house_still_counts_as_an_answer(self):
+        unpriced = closed_answer_of(MINER, "question-1", EARLY).model_copy(
+            update={"baseline": None}
+        )
+        answers = [unpriced, closed_answer_of(OTHER_MINER, "question-1", EARLY)]
+
+        assert penalties(answers, MINER, OTHER_MINER, IDLE_MINER) == {
+            (3, "5IdleMinerHotkey"): [pytest.approx(A_WRONG_YES)]
+        }
 
 
 class TestAddCredits:
@@ -709,6 +974,8 @@ class TestScoreDkgMiners:
                 "probability_credits": pytest.approx(2.8614, abs=1e-4),
                 "distribution_forecasts": 0,
                 "distribution_credits": 0.0,
+                "missing_answers": 0,
+                "missing_answer_credits": 0.0,
             },
         )
 
@@ -724,7 +991,15 @@ class TestScoreDkgMiners:
             statement_of(MINER, "question-1", UNLIKELY),
             statement_of(IDLE_MINER, "question-1", UNLIKELY),
             statement_of(OTHER_MINER, "question-1", EARLY, APPEARED_ON_DAY_TWO),
-            statement_of(DkgMinerModel(miner_uid=9, miner_hotkey="5Gone"), "question-1", UNLIKELY),
+            statement_of(
+                DkgMinerModel(
+                    miner_uid=9,
+                    miner_hotkey="5Gone",
+                    registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+                ),
+                "question-1",
+                UNLIKELY,
+            ),
         ]
 
         await task.run()
@@ -758,6 +1033,8 @@ class TestScoreDkgMiners:
                 "probability_credits": pytest.approx(1.88),
                 "distribution_forecasts": 3,
                 "distribution_credits": pytest.approx(2 * UNLIKELY_POINTS + early_points),
+                "missing_answers": 0,
+                "missing_answer_credits": 0.0,
             },
         )
 
@@ -836,7 +1113,11 @@ class TestScoreDkgMiners:
     async def test_points_of_a_miner_no_longer_registered_are_ignored(
         self, task: ScoreDkgMiners, dkg_operations: AsyncMock
     ):
-        deregistered = DkgMinerModel(miner_uid=MINER.miner_uid, miner_hotkey="5Deregistered")
+        deregistered = DkgMinerModel(
+            miner_uid=MINER.miner_uid,
+            miner_hotkey="5Deregistered",
+            registered_date=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        )
         dkg_operations.get_forecast_points.return_value = [points_of(deregistered, 1, 1)]
 
         await task.run()
@@ -893,6 +1174,8 @@ class TestScoreDkgMiners:
                 "probability_credits": 0.0,
                 "distribution_forecasts": 0,
                 "distribution_credits": 0.0,
+                "missing_answers": 0,
+                "missing_answer_credits": 0.0,
             },
         )
 
@@ -952,7 +1235,10 @@ class TestScoreDkgMinersEndToEnd:
     async def test_round_b_of_staging(self, db_client: DatabaseClient):
         dkg_operations = DkgDatabaseOperations(db_client=db_client)
         await db_client.insert_many(
-            "INSERT INTO miners (miner_uid, miner_hotkey, blocktime) VALUES (?, ?, ?)",
+            """
+                INSERT INTO miners (miner_uid, miner_hotkey, blocktime, registered_date)
+                VALUES (?, ?, ?, '2026-01-01T00:00:00+00:00')
+            """,
             [("207", "5StgMiner3", 500), ("196", "5StgMiner", 500), ("197", "5StgMiner2", 500)],
         )
         await dkg_operations.save_round(
@@ -970,6 +1256,8 @@ class TestScoreDkgMinersEndToEnd:
                     counterparty_id=None,
                     counterparty=None,
                     relationship=None,
+                    relation=None,
+                    horizon_end_at=datetime(2026, 10, 16, 19, tzinfo=timezone.utc),
                 )
                 for question_id in ["netflix", "visa", "ibm"]
             ],

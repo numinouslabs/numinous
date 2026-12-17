@@ -16,6 +16,8 @@ def round_command(client: MinerClient) -> None:
     the entity it asks about, an optional counterparty and known relationship,
     and its own horizon_end_at: the last day a statement about it can come true
     (questions about companies have a longer horizon than questions about acts).
+    A closed question also has a relation and, for some, a place: it asks when
+    that one act first appears, and is answered with only the distribution.
     Exits 3 when no round is accepting forecasts.
 
     \b

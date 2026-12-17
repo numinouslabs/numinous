@@ -149,6 +149,8 @@ class TestDistributionStatements:
         round_id: str,
         deadline_at: datetime,
         question_ids: list[str],
+        relation: str | None = None,
+        ends_at: datetime | None = None,
     ) -> None:
         await dkg_operations.save_round(
             DkgRoundModel(
@@ -165,6 +167,8 @@ class TestDistributionStatements:
                     counterparty_id=None,
                     counterparty=None,
                     relationship=None,
+                    relation=relation,
+                    horizon_end_at=ends_at or deadline_at + timedelta(days=30),
                 )
                 for question_id in question_ids
             ],
@@ -183,12 +187,75 @@ class TestDistributionStatements:
                 miner_hotkey="5MinerHotkey",
                 question_id="question-1",
                 deadline_at=DEADLINE,
+                closed=False,
+                horizon_end_at=DEADLINE + timedelta(days=30),
+                judged=False,
                 distribution=json.dumps(distribution),
                 baseline=json.dumps(HOUSE),
                 appeared_at=None,
                 event_id=None,
             )
             for distribution in (EARLY, LATE)
+        ]
+
+    async def test_a_closed_question_carries_its_own_end_and_whether_it_was_judged(
+        self, dkg_operations: DkgDatabaseOperations
+    ):
+        ends_at = DEADLINE + timedelta(days=12)
+        await self.add_round(
+            dkg_operations, "round-closed", DEADLINE, ["shells", "meets"], "SHELLS", ends_at
+        )
+        await add_forecast(dkg_operations, MINER, "shells", with_distributions(EARLY), (wrong(0),))
+        await add_forecast(dkg_operations, MINER, "meets", with_distributions(EARLY))
+        await add_forecast(dkg_operations, MINER, "question-1", with_distributions(EARLY))
+
+        statements = await dkg_operations.get_distribution_statements(
+            deadline_after=WINDOW_START, moment=MOMENT
+        )
+
+        assert sorted(
+            (statement.question_id, statement.closed, statement.horizon_end_at, statement.judged)
+            for statement in statements
+        ) == [
+            ("meets", True, ends_at, False),
+            ("question-1", False, DEADLINE + timedelta(days=30), False),
+            ("shells", True, ends_at, True),
+        ]
+
+    async def test_a_closed_question_asked_in_two_rounds_counts_in_each(
+        self, dkg_operations: DkgDatabaseOperations
+    ):
+        ends_at = DEADLINE + timedelta(days=30)
+        await self.add_round(dkg_operations, "day-1", DEADLINE, ["asked-day-1"], "SHELLS", ends_at)
+        await self.add_round(
+            dkg_operations,
+            "day-2",
+            DEADLINE + timedelta(hours=1),
+            ["asked-day-2"],
+            "SHELLS",
+            ends_at,
+        )
+        for question_id in ("asked-day-1", "asked-day-2"):
+            await add_forecast(
+                dkg_operations,
+                MINER,
+                question_id,
+                with_distributions(EARLY),
+                (right(0, "event-1"),),
+            )
+        await add_forecast(
+            dkg_operations,
+            MINER,
+            "question-1",
+            with_distributions(LATE),
+            (right(0, "event-1"),),
+            received_at=RECEIVED + timedelta(minutes=30),
+        )
+
+        assert await counted_statements(dkg_operations) == [
+            (1, "asked-day-1", EARLY, APPEARED),
+            (1, "asked-day-2", EARLY, APPEARED),
+            (1, "question-1", LATE, APPEARED),
         ]
 
     async def test_each_statement_carries_its_own_baseline(

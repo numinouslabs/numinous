@@ -16,6 +16,7 @@ from neurons.miner.models import (
     ForecastReceipt,
     MinerForecastResponse,
     MinerForecastsPage,
+    QuestionResponse,
     RoundResponse,
     Submission,
 )
@@ -131,6 +132,24 @@ class MinerClient:
     def get_schema(self) -> dict[str, JsonValue]:
         return self._signed_get("/api/v3/dkg/forecasts/schema")
 
+    def get_closed_schema(self) -> dict[str, JsonValue]:
+        return self._signed_get("/api/v3/dkg/forecasts/schema/closed")
+
+    def get_schema_of(self, question_id: str) -> dict[str, JsonValue]:
+        return self._schema_of(self._asked(self.get_round(), question_id))
+
+    def _asked(self, current: RoundResponse, question_id: str) -> QuestionResponse:
+        for question in current.questions:
+            if question.id == question_id:
+                return question
+
+        raise NotAQuestionOfTheRound(
+            f"{question_id} is not a question of the round accepting forecasts ({current.id})"
+        )
+
+    def _schema_of(self, question: QuestionResponse) -> dict[str, JsonValue]:
+        return self.get_closed_schema() if question.relation else self.get_schema()
+
     def get_my_forecasts(
         self,
         round_id: uuid.UUID | None,
@@ -195,15 +214,10 @@ class MinerClient:
         return self._signed_get(path)
 
     def submit(self, question_id: str, forecast: JsonValue) -> Submission:
-        errors = forecast_errors(forecast, self.get_schema())
+        current = self.get_round()
+        errors = forecast_errors(forecast, self._schema_of(self._asked(current, question_id)))
         if errors:
             raise ForecastNotValid(errors)
-
-        current = self.get_round()
-        if question_id not in {question.id for question in current.questions}:
-            raise NotAQuestionOfTheRound(
-                f"{question_id} is not a question of the round accepting forecasts ({current.id})"
-            )
 
         sealed = self._seal_within_limit(forecast, current.reveal_round)
         signature = sign_forecast(self._hotkey, question_id, sealed)

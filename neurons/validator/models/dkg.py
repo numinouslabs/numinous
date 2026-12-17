@@ -17,6 +17,8 @@ class DkgQuestionModel(BaseModel):
     counterparty_id: str | None
     counterparty: str | None
     relationship: str | None
+    relation: str | None
+    horizon_end_at: datetime
 
 
 class DkgForecastHashModel(BaseModel):
@@ -54,6 +56,7 @@ class DkgStatementResultModel(BaseModel):
 class DkgMinerModel(BaseModel):
     miner_uid: int
     miner_hotkey: str
+    registered_date: datetime
 
 
 class DkgForecastPointsModel(BaseModel):
@@ -68,6 +71,9 @@ class DkgDistributionStatementModel(BaseModel):
     miner_hotkey: str
     question_id: str
     deadline_at: datetime
+    closed: bool
+    horizon_end_at: datetime
+    judged: bool
     distribution: Json[list[float]]
     baseline: Json[list[float]] | None
     appeared_at: datetime | None

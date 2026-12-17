@@ -49,6 +49,10 @@ CLOSED_ROUNDS = {
                     "counterparty_id": "65ea72f0-9e81-56e9-b0f6-b66266a14ca2",
                     "counterparty": "TSMC",
                     "relationship": {"head": "TSMC", "relation": "SUPPLIES", "tail": "Apple"},
+                    "relation": "SUPPLIES",
+                    "place_id": None,
+                    "place": None,
+                    "horizon_end_at": "2026-11-02T18:00:00Z",
                 }
             ],
         }
@@ -185,6 +189,10 @@ class TestDkgClient:
             assert client._DkgClient__backend == (STAGING_URL, STAGING_HOTKEY)
             assert page == ClosedRoundsPage.model_validate(CLOSED_ROUNDS)
             assert page.rounds[0].questions[0].relationship.relation == "SUPPLIES"
+            assert page.rounds[0].questions[0].relation == "SUPPLIES"
+            assert page.rounds[0].questions[0].horizon_end_at == datetime(
+                2026, 11, 2, 18, tzinfo=timezone.utc
+            )
             assert_signed_for(wallet, STAGING_HOTKEY, mocked, CLOSED_ROUNDS_PATH)
 
     async def test_get_round_hashes(self, client: DkgClient, wallet: Wallet):

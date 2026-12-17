@@ -1,5 +1,5 @@
 from collections import defaultdict
-from collections.abc import Set
+from collections.abc import Mapping, Set
 from datetime import datetime, time, timedelta, timezone
 from typing import NamedTuple
 
@@ -10,6 +10,11 @@ from neurons.validator.models.dkg import (
     DkgScoreModel,
 )
 from neurons.validator.scheduler.task import AbstractTask
+from neurons.validator.utils.common.closed_question_scoring import (
+    closed_answer_points,
+    closed_answer_points_while_waiting,
+    missing_answer_points,
+)
 from neurons.validator.utils.common.distribution_scoring import (
     HORIZON_DAYS,
     NOT_WITHIN_HORIZON,
@@ -67,6 +72,28 @@ def _distribution_points(statement: DkgDistributionStatementModel, moment: datet
     return statement_points(statement.distribution, statement.baseline, day_it_appeared)
 
 
+def _closed_points(statement: DkgDistributionStatementModel, moment: datetime) -> float:
+    if statement.baseline is None:
+        return 0.0
+
+    if not statement.judged:
+        return closed_answer_points_while_waiting(
+            statement.distribution,
+            statement.baseline,
+            statement.deadline_at,
+            statement.horizon_end_at,
+            moment,
+        )
+
+    return closed_answer_points(
+        statement.distribution,
+        statement.baseline,
+        statement.deadline_at,
+        statement.horizon_end_at,
+        statement.appeared_at,
+    )
+
+
 def _is_paid_for_an_event(scored: _ScoredStatement) -> bool:
     return scored.statement.event_id is not None and scored.points > 0
 
@@ -91,10 +118,15 @@ def _shared_points(scored: _ScoredStatement, miners_per_event: dict[str, set[Min
 def _distribution_credits(
     statements: list[DkgDistributionStatementModel], moment: datetime, registered_miners: Set[Miner]
 ) -> list[tuple[Miner, float]]:
-    scored_statements = [
-        _ScoredStatement(statement, _distribution_points(statement, moment))
+    of_registered_miners = [
+        statement
         for statement in statements
         if (statement.miner_uid, statement.miner_hotkey) in registered_miners
+    ]
+    scored_statements = [
+        _ScoredStatement(statement, _distribution_points(statement, moment))
+        for statement in of_registered_miners
+        if not statement.closed
     ]
     miners_per_event = _miners_paid_per_event(scored_statements)
 
@@ -106,7 +138,36 @@ def _distribution_credits(
             _shared_points(scored, miners_per_event)
         )
 
-    return [(miner, question_credit(points)) for (miner, _), points in points_per_forecast.items()]
+    closed_credits = [
+        ((statement.miner_uid, statement.miner_hotkey), _closed_points(statement, moment))
+        for statement in of_registered_miners
+        if statement.closed
+    ]
+
+    return [
+        (miner, question_credit(points)) for (miner, _), points in points_per_forecast.items()
+    ] + closed_credits
+
+
+def _missing_answer_credits(
+    statements: list[DkgDistributionStatementModel],
+    moment: datetime,
+    registered: Mapping[Miner, datetime],
+) -> list[tuple[Miner, float]]:
+    answers: dict[str, dict[Miner, float]] = defaultdict(dict)
+    deadlines: dict[str, datetime] = {}
+    for statement in statements:
+        miner = (statement.miner_uid, statement.miner_hotkey)
+        if statement.closed and statement.judged and miner in registered:
+            answers[statement.question_id][miner] = _closed_points(statement, moment)
+            deadlines[statement.question_id] = statement.deadline_at
+
+    return [
+        (miner, missing_answer_points(list(points.values())))
+        for question_id, points in answers.items()
+        for miner, registered_at in registered.items()
+        if miner not in points and registered_at < deadlines[question_id]
+    ]
 
 
 def _add_credits(
@@ -172,10 +233,11 @@ class ScoreDkgMiners(AbstractTask):
         await self.score(moment)
 
     async def score(self, moment: datetime):
-        scores = {
-            (miner.miner_uid, miner.miner_hotkey): 0.0
+        registered = {
+            (miner.miner_uid, miner.miner_hotkey): miner.registered_date
             for miner in await self.dkg_operations.get_current_miners()
         }
+        scores = {miner: 0.0 for miner in registered}
 
         forecast_points = await self.dkg_operations.get_forecast_points(
             judged_after=moment - SCORE_WINDOW, judged_before=moment
@@ -193,6 +255,9 @@ class ScoreDkgMiners(AbstractTask):
         )
         distribution = _add_credits(
             scores, _distribution_credits(distribution_statements, moment, scores.keys())
+        )
+        missing = _add_credits(
+            scores, _missing_answer_credits(distribution_statements, moment, registered)
         )
 
         await self.dkg_operations.save_scores(
@@ -218,5 +283,7 @@ class ScoreDkgMiners(AbstractTask):
                 "probability_credits": probability.credits,
                 "distribution_forecasts": distribution.forecasts,
                 "distribution_credits": distribution.credits,
+                "missing_answers": missing.forecasts,
+                "missing_answer_credits": missing.credits,
             },
         )

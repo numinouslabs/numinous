@@ -16,6 +16,8 @@ class DkgQuestionResponse(BaseModel):
     counterparty_id: str | None
     counterparty: str | None
     relationship: DkgQuestionRelationship | None
+    relation: str | None
+    horizon_end_at: datetime
 
 
 class DkgRoundResponse(BaseModel):

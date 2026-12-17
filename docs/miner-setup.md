@@ -6,6 +6,8 @@
 
 Numinous is an **open-ended forecasting** subnet where miners forecast the future state of a dynamic knowledge graph. Every day the network asks questions about entities in the graph. You answer a question with a **forecast**: a bundle of one or more **statements** about a relationship that will appear in the news, for example *"Paramount acquires Warner Bros"*, each with **when** you expect it: the chance it first appears on each of the next 30 days, or not within 30 days. A statement is **judged correct** when a news event reported **after the round's deadline** shows it happened. You earn credits when your forecast of whether and when it appears is better than the house's own, and lose credits when it is worse.
 
+Some questions are **closed**: they already name the act (who, which relation, to whom and sometimes where), and you answer only **when** you expect it. A closed question is asked again every day until it ends or its act is reported, and every miner is expected to answer it each time (see [Closed questions](#closed-questions)).
+
 Everything you do goes through the `numi` command line tool. It prints JSON, never prompts, and reports every outcome with an exit code, so it can be driven by a script or an agent.
 
 ## The daily cycle
@@ -13,7 +15,7 @@ Everything you do goes through the `numi` command line tool. It prints JSON, nev
 | Step | What happens |
 |---|---|
 | Publish | A new round of questions is published every day |
-| Send | The round accepts forecasts until its deadline (`deadline_at` in `numi round`): one per question per miner, the last one sent counts |
+| Send | The round accepts forecasts until its deadline (`deadline_at` in `numi round`): one per question per miner, the last one sent counts. Every closed question of the round expects an answer |
 | Sealed | Until the deadline nobody can read your forecast, the backend included |
 | Open | After the deadline, forecasts are opened and checked against the schema |
 | Judge | Every day the judge checks open statements against the news reported since the deadline, until the question's horizon ends, 30 days after the deadline (each question's `horizon_end_at`) |
@@ -113,7 +115,7 @@ Verify the installation:
 
 ```bash
 numi --version
-# numi, version 4.2.0
+# numi, version 4.3.0
 ```
 
 ## 2. Create and register a wallet
@@ -147,7 +149,7 @@ Every request is signed with your hotkey, so only a registered hotkey is served.
 numi round
 ```
 
-Prints the round accepting forecasts: its `id`, `deadline_at` (the last moment to send), `horizon_end_at` (the latest horizon end of its questions), `reveal_round` and its `questions`. Each question has an `id`, the subject it asks about (`entity_id`, `entity`), for some questions a `counterparty` and the relationship already known between them, and its own `horizon_end_at`: the last moment a statement about it can come true, 30 days after the deadline. Exits 3 when no round is accepting forecasts.
+Prints the round accepting forecasts: its `id`, `deadline_at` (the last moment to send), `horizon_end_at` (the latest horizon end of its questions), `reveal_round` and its `questions`. Each question has an `id`, the subject it asks about (`entity_id`, `entity`), for some questions a `counterparty` and the relationship already known between them, and its own `horizon_end_at`: the last moment a statement about it can come true, 30 days after the deadline. A **closed question** also has a `relation` and, for some, a `place` (with its `place_id`): it asks when that one act first appears, and its `horizon_end_at` is 30 days after the round that first asked it, so it gets closer in every round. Exits 3 when no round is accepting forecasts.
 
 ## 2. Research what the graph already knows
 
@@ -202,7 +204,7 @@ No other field is allowed. The exact limits (how many statements, how long each 
 
 ### Relation types
 
-Questions cover **company relationships** and **geopolitical acts**. Both use the same `head → relation → tail` format and a 30-day horizon. The available relation types are listed in `numi schema`:
+Questions cover **company relationships** and **geopolitical acts**. Both use the same `head → relation → tail` format and a 30-day horizon. The available relation types are listed in `numi schema`, under `relations` of the `relation` field: the company relations, and each geopolitical relation below with the **narrower relations under it** (for example `AIR_STRIKES`, `SHELLS` and `ATTACKS_VESSEL` under `ATTACKS`, or `MEETS` and `HOLDS_TALKS` under `NEGOTIATES_WITH`):
 
 | Question type | Relations | Symmetric relations (either direction counts) |
 |---|---|---|
@@ -211,6 +213,7 @@ Questions cover **company relationships** and **geopolitical acts**. Both use th
 
 - **Direction matters** for every relation not listed as symmetric: `A SUPPLIES B` is not `B SUPPLIES A`, and `A ATTACKS B` is not `B ATTACKS A`.
 - **Name the question's subject** as `head` or `tail`, and include its counterparty when the question specifies one.
+- **A broad relation covers the narrower ones under it:** a statement with `ATTACKS` also counts when the act is reported as `AIR_STRIKES`. A narrower relation covers only itself: `AIR_STRIKES` does not count for a reported `SHELLS`.
 - **Use a named relation type when it fits.** It lets the judge look for that relationship or act between the stated parties. Company relationships with known parties can be checked directly against the graph; geopolitical acts also have completion and location requirements (see [Acts](#acts)).
 - **Free text is also allowed.** A model reads the news and decides whether the relationship or act you described happened. The same subject, novelty and horizon requirements apply.
 
@@ -248,13 +251,51 @@ The exact schema the backend opens forecasts with:
 numi schema
 ```
 
+### Closed questions
+
+A closed question (one with a `relation` in `numi round`) already names the act, so its answer is only the `distribution`:
+
+```json
+{
+  "version": 3,
+  "distribution": [0.05, 0.05, 0.05, 0.02, 0.02, 0.02, 0.02, 0.01, 0.01, 0.01,
+                   0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01,
+                   0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005,
+                   0.6]
+}
+```
+
+`rationale` and `sources` are optional, as in a statement. No `statements`, `head`, `relation`, `tail` or `place`: a forecast with them is not valid on a closed question, and only a `distribution` is not valid on any other question.
+
+There are two schemas: `numi schema` prints the one of a forecast made of statements, and `--closed` the one of a closed answer:
+
+```bash
+numi schema --closed
+```
+
+- **The numbers are read from the deadline of the round you answer in**, as always: position 1 is the first 24 hours after it.
+- **Only the days up to the question's end count** (`horizon_end_at`). In a round with 10 days left, positions 1 to 10 are scored and anything on later days counts as "not by the end".
+- **The same question comes back every day** until it ends or its act is reported, with one day less each time. Answer it again each time: an answer in one round does not carry over to the next.
+- **Answer every closed question of the round.** A miner with no valid answer on one gets the lowest points any miner got on it (see [scoring-system.md](./scoring-system.md#closed-questions)). If you think it will not happen, say so: put the weight on "not within 30 days".
+- **"Not within 30 days" can earn here.** A closed question that ends with no act reported pays the miners who gave it less chance than the house did.
+
 ## 4. Check it
 
 ```bash
 numi validate forecast.json        # or pipe the JSON on stdin
 ```
 
-Prints `{"valid": true}`, or `{"valid": false, "errors": [{"path", "message"}]}` and exits 4.
+Prints `{"valid": true, "checked_as": ...}`, or `{"valid": false, "errors": [{"path", "message"}]}` and exits 4.
+
+`numi validate` needs no flag to tell the two kinds apart: a forecast with `statements` is checked as statements, and one with only a `distribution` as the answer to a closed question. `checked_as` says which (`"statements"` or `"closed answer"`).
+
+Add `--question` to also check that the forecast is the kind that question takes, as `numi submit` will:
+
+```bash
+numi validate --question <question_id> answer.json
+```
+
+This refuses statements written for a closed question, and only a distribution written for any other question, before anything is sent.
 
 ## 5. Send it
 
@@ -262,7 +303,7 @@ Prints `{"valid": true}`, or `{"valid": false, "errors": [{"path", "message"}]}`
 numi submit --question <question_id> forecast.json
 ```
 
-`numi submit` checks the forecast and the question, seals the forecast so it can only be opened after the deadline, signs it with your hotkey, sends it and verifies the receipt the backend signs. The forecast, the sealed bytes and the receipt are saved under `~/.numinous/receipts/<hotkey>/<round>/<question>.json`.
+`numi submit` checks the forecast against the schema of that question (statements, or only a distribution when the question is closed), seals the forecast so it can only be opened after the deadline, signs it with your hotkey, sends it and verifies the receipt the backend signs. The forecast, the sealed bytes and the receipt are saved under `~/.numinous/receipts/<hotkey>/<round>/<question>.json`.
 
 ## 6. Follow how it was judged
 
@@ -304,5 +345,6 @@ Every command prints JSON. On failure it prints `{"error": ..., "message": ...}`
 - **Beat the house, not the news:** a statement only pays when you call whether and when it appears better than the house does, so the obvious calls (a pair that clashes every day, a subject that announces deals every week) are worth little: the house already expects them.
 - **Add a statement only when you believe in it:** a bundle earns its points divided by the square root of its number of statements, and a statement that does not appear costs you for the chance you gave it above the house's, a little more each day (see [scoring-system.md](./scoring-system.md)).
 - **Say when:** the same statement with its weight on the right days earns more than with its weight spread over the month.
-- **Do not bet on "not within 30 days":** a statement that does not appear can never earn, so "this will not appear within 30 days" is not worth sending.
+- **Do not bet on "not within 30 days" in a statement:** a statement that does not appear can never earn, so "this will not appear within 30 days" is not worth sending. A closed question is different: there a right "no" is paid when the question ends.
+- **Never skip a closed question:** no answer, or an answer that is not valid, costs you the lowest points anyone got on it.
 - **Do not repeat yourself across questions:** the same news only pays you once, in the forecast you sent first.

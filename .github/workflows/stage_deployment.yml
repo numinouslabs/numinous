@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - stage
+      - hotfix/stage_cicd
 
 jobs:
   build_push_image:
@@ -22,13 +23,18 @@ jobs:
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ECR_PUBLIC_KEY }}
-          aws-secret-access-key: ${{ secrets.AWS_ECR_PRIVATE_KEY }}
-          aws-region: ${{ secrets.AWS_ECR_REGION }}
+          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID_STAGING }}
+          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY_STAGING }}
+          aws-region: ${{ vars.AWS_REGION }}
 
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
+        with:
+          registries: "${{ vars.AWS_ACCOUNT_INFRA_ID }}"
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
@@ -40,7 +46,9 @@ jobs:
           push: true
           build-args: |
             GIT_COMMIT_HASH=${{ env.COMMIT_HASH }}
-          tags: ${{ secrets.AWS_ECR_REGISTRY }}/infinite_games:neuron-stage-latest
+          tags: |
+            ${{ vars.AWS_ECR_PREFIX }}/infinite-games:${{github.sha}}
+            ${{ vars.AWS_ECR_PREFIX }}/infinite-games:neuron-stage-latest
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
@@ -68,17 +76,18 @@ jobs:
           ssh-agent -a $SSH_AUTH_SOCK > /dev/null
           ssh-add - <<< "${{ secrets.SSH_STAGE_PRIVATE_KEY }}"
           ssh -o StrictHostKeyChecking=no root@${{ secrets.SERVER_STAGE_VALI_IP }} -p ${{ secrets.SERVER_PORT }} << 'EOF'
-          export AWS_ECR_REGISTRY=${{ secrets.AWS_ECR_REGISTRY }}
-          docker compose -f docker-compose.stg.yaml down --rmi all
+          export AWS_ECR_REGISTRY=${{ vars.AWS_ECR_PREFIX }}
+          docker compose -f docker-compose.stg.yaml down --rmi all || true
           EOF
           scp -P ${{ secrets.SERVER_PORT }} docker-compose.stg.yaml root@${{ secrets.SERVER_STAGE_VALI_IP }}:/root/docker-compose.stg.yaml
           ssh -o StrictHostKeyChecking=no root@${{ secrets.SERVER_STAGE_VALI_IP }} -p ${{ secrets.SERVER_PORT }} << EOF
           set -euo pipefail
-          export AWS_ACCESS_KEY_ID=${{ secrets.AWS_ECR_PUBLIC_KEY }}
-          export AWS_SECRET_ACCESS_KEY=${{ secrets.AWS_ECR_PRIVATE_KEY }}
+          export AWS_ACCESS_KEY_ID=${{ secrets.AWS_ACCESS_KEY_ID_STAGING }}
+          export AWS_SECRET_ACCESS_KEY=${{ secrets.AWS_SECRET_ACCESS_KEY_STAGING }}
           export AWS_DEFAULT_REGION=${{ secrets.AWS_ECR_REGION }}
-          aws ecr get-login-password --region ${{ secrets.AWS_ECR_REGION }} | docker login --username AWS --password-stdin ${{ secrets.AWS_ECR_REGISTRY }}
-          export AWS_ECR_REGISTRY=${{ secrets.AWS_ECR_REGISTRY }}
+          aws ecr get-login-password --region ${{ secrets.AWS_ECR_REGION }} | docker login --username AWS --password-stdin "${{ vars.AWS_ECR_PREFIX }}"
+          export AWS_ECR_REGISTRY="${{ vars.AWS_ECR_PREFIX }}"
+          docker compose -f docker-compose.stg.yaml pull if_validator_stage
           docker compose -f docker-compose.stg.yaml up -d if_validator_stage
           EOF
 

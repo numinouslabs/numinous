@@ -30,14 +30,20 @@ _JUDGED = """
         result.judged_at,
         result.reason = 'VOID' AS void,
         COALESCE(result.baseline, 0) AS baseline,
-        result.outcome = 1 AND ROW_NUMBER() OVER (
+        result.outcome = 1 AND asked.relation IS NULL AND ROW_NUMBER() OVER (
             PARTITION BY
-                result.miner_uid, result.miner_hotkey, result.outcome, result.event_id
+                result.miner_uid,
+                result.miner_hotkey,
+                result.outcome,
+                result.event_id,
+                asked.relation IS NULL
             ORDER BY hash.received_at, result.question_id, result.statement_position
         ) > 1 AS repeat
     FROM dkg_statement_results AS result
     JOIN dkg_forecast_hashes AS hash
         USING (miner_uid, miner_hotkey, question_id)
+    JOIN dkg_questions AS asked
+        USING (question_id)
     WHERE
         julianday(result.judged_at) < julianday(:judged_before)
         AND NOT EXISTS (
@@ -279,7 +285,7 @@ class DkgDatabaseOperations:
     async def get_current_miners(self) -> list[DkgMinerModel]:
         rows = await self.__db_client.many(
             """
-                SELECT CAST(miner_uid AS INTEGER) AS miner_uid, miner_hotkey
+                SELECT CAST(miner_uid AS INTEGER) AS miner_uid, miner_hotkey, registered_date
                 FROM miners
                 WHERE blocktime = (SELECT MAX(blocktime) FROM miners)
             """,
@@ -323,6 +329,7 @@ class DkgDatabaseOperations:
                     (miner_hotkey, miner_uid)
                 DO UPDATE
                     set node_ip = ?,
+                    registered_date = excluded.registered_date,
                     last_updated = CURRENT_TIMESTAMP,
                     blocktime = ?
             """,
@@ -386,6 +393,9 @@ class DkgDatabaseOperations:
                     forecast.miner_hotkey,
                     forecast.question_id,
                     closed_round.deadline_at,
+                    question.relation IS NOT NULL AS closed,
+                    question.horizon_end_at,
+                    judged.outcome IS NOT NULL AS judged,
                     statement.value AS distribution,
                     json_extract(forecast.baselines, '$[' || statement.key || ']') AS baseline,
                     CASE WHEN judged.outcome = 1 THEN judged.reported_at END AS appeared_at,

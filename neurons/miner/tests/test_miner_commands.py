@@ -28,6 +28,8 @@ from neurons.miner.models import (
     Submission,
 )
 from neurons.miner.tests.test_miner_client import (
+    CLOSED_QUESTION_ID,
+    CLOSED_SCHEMA,
     ENTITY_PAGE,
     GRAPH_PAGE,
     MY_FORECAST,
@@ -159,6 +161,15 @@ class TestSchema:
         assert result.exit_code == ExitCode.OK
         assert json.loads(result.output) == SCHEMA
 
+    def test_prints_the_schema_of_a_closed_answer(self, environment: dict[str, str]):
+        with patch(
+            "neurons.miner.client.MinerClient.get_closed_schema", return_value=CLOSED_SCHEMA
+        ):
+            result = run(["schema", "--closed"], environment)
+
+        assert result.exit_code == ExitCode.OK
+        assert json.loads(result.output) == CLOSED_SCHEMA
+
 
 class TestValidate:
     @pytest.fixture(autouse=True)
@@ -173,13 +184,30 @@ class TestValidate:
         result = run(["validate", str(forecast_file)], environment)
 
         assert result.exit_code == ExitCode.OK
-        assert json.loads(result.output) == {"valid": True}
+        assert json.loads(result.output) == {"valid": True, "checked_as": "statements"}
 
     def test_a_valid_forecast_from_stdin(self, environment: dict[str, str]):
         result = run(["validate"], environment, stdin=json.dumps(VALID))
 
         assert result.exit_code == ExitCode.OK
-        assert json.loads(result.output) == {"valid": True}
+        assert json.loads(result.output) == {"valid": True, "checked_as": "statements"}
+
+    def test_only_a_distribution_is_checked_as_a_closed_answer(self, environment: dict[str, str]):
+        answer = {"version": 3, "distribution": day_one_or_never(0.15)}
+        with patch(
+            "neurons.miner.client.MinerClient.get_closed_schema", return_value=CLOSED_SCHEMA
+        ):
+            valid = run(["validate"], environment, stdin=json.dumps(answer))
+            thirty_numbers = run(
+                ["validate"],
+                environment,
+                stdin=json.dumps(answer | {"distribution": [0.5] * 30}),
+            )
+
+        assert valid.exit_code == ExitCode.OK
+        assert json.loads(valid.output) == {"valid": True, "checked_as": "closed answer"}
+        assert thirty_numbers.exit_code == ExitCode.INVALID_FORECAST
+        assert json.loads(thirty_numbers.output)["errors"][0]["path"] == "distribution"
 
     def test_an_invalid_forecast(self, environment: dict[str, str]):
         result = run(["validate"], environment, stdin=json.dumps(INVALID))
@@ -200,6 +228,34 @@ class TestValidate:
 
         assert result.exit_code == ExitCode.INVALID_FORECAST
         assert json.loads(result.output)["error"] == "invalid_forecast"
+
+    def test_an_answer_is_checked_against_the_schema_of_its_question(
+        self, environment: dict[str, str]
+    ):
+        answer = json.dumps({"version": 3, "distribution": day_one_or_never(0.15)})
+        with patch(
+            "neurons.miner.client.MinerClient.get_schema_of", return_value=CLOSED_SCHEMA
+        ) as schema_of:
+            closed = run(["validate", "--question", CLOSED_QUESTION_ID], environment, stdin=answer)
+            statements = run(
+                ["validate", "--question", CLOSED_QUESTION_ID], environment, stdin=json.dumps(VALID)
+            )
+
+        schema_of.assert_called_with(CLOSED_QUESTION_ID)
+        assert closed.exit_code == ExitCode.OK
+        assert json.loads(closed.output) == {"valid": True, "checked_as": "closed answer"}
+        assert statements.exit_code == ExitCode.INVALID_FORECAST
+
+    def test_a_question_of_another_round(self, environment: dict[str, str]):
+        with patch(
+            "neurons.miner.client.MinerClient.get_schema_of",
+            side_effect=NotAQuestionOfTheRound("not a question of the round"),
+        ):
+            result = run(
+                ["validate", "--question", CLOSED_QUESTION_ID], environment, stdin=json.dumps(VALID)
+            )
+
+        assert result.exit_code == ExitCode.NOT_A_QUESTION_OF_THE_ROUND
 
 
 class TestForecasts:

@@ -108,6 +108,8 @@ class TestPullDkgResults:
                     counterparty_id=None,
                     counterparty=None,
                     relationship=None,
+                    relation=None,
+                    horizon_end_at=datetime(2026, 11, 12, tzinfo=timezone.utc),
                 )
                 for question_id in ["question-1", "question-2"]
             ],

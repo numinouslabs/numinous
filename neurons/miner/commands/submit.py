@@ -45,7 +45,9 @@ def submit_command(client: MinerClient, question_id: uuid.UUID, forecast_file: T
     checks the receipt the backend signs, and saves forecast, sealed bytes and
     receipt under ~/.numinous/receipts/<hotkey>/<round>/<question>.json.
     One forecast per question: sending again before the deadline replaces it,
-    the last one sent counts.
+    the last one sent counts. A closed question (one with a "relation" in numi
+    round) is answered with only the distribution: {"version": 3,
+    "distribution": [...]}.
 
     \b
     Exit codes: 0 sent, 3 no round open, 4 forecast not valid (nothing sent),

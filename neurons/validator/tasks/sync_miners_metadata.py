@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from bittensor import Metagraph, Subtensor
 
@@ -7,6 +7,12 @@ from neurons.validator.scheduler.task import AbstractTask
 from neurons.validator.utils.logger.logger import NuminousLogger
 
 UNSERVED_AXON_IP = "0.0.0.0"
+BLOCK_TIME = timedelta(seconds=12)
+
+
+def registered_at(moment: datetime, block: int, block_at_registration: int) -> datetime:
+    # the chain keeps the block a miner registered at, the same for every validator
+    return moment - (block - block_at_registration) * BLOCK_TIME
 
 
 def axon_ip(served_axon: str | None) -> str:
@@ -67,13 +73,7 @@ class SyncMinersMetadata(AbstractTask):
             metagraph: Metagraph = await chain_client.subnets.metagraph(self.netuid)
 
         block = metagraph.block
-        miners_count = await self.dkg_operations.get_miners_count()
-
-        registered_date = (
-            datetime.now(timezone.utc).replace(tzinfo=None).isoformat()
-            if miners_count > 0
-            else datetime(year=2024, month=1, day=1).isoformat()
-        )
+        moment = datetime.now(timezone.utc)
 
         miners = []
         for neuron in metagraph.neurons:
@@ -84,7 +84,7 @@ class SyncMinersMetadata(AbstractTask):
                     neuron.uid,
                     neuron.hotkey,
                     node_ip,
-                    registered_date,
+                    registered_at(moment, block, neuron.block_at_registration).isoformat(),
                     block,
                     node_ip,
                     block,
