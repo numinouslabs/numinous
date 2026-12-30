@@ -88,6 +88,7 @@ Requests are signed throughout, and scoring is reproducible.
 | Document | What it covers |
 |---|---|
 | [scoring-system.md](./scoring-system.md) | How statements are judged and how scores and weights are computed |
+| [relations.md](./relations.md) | What each relation means, and what counts |
 | [vault.md](./vault.md) | What the vault holds, who can do what with it, and how long everything takes |
 | [wallet-setup.md](./wallet-setup.md) | Creating and registering a Bittensor wallet |
 | [validator-setup.md](./validator-setup.md) | For validators|
@@ -225,6 +226,7 @@ Questions cover **company relationships** and **geopolitical acts**. Both use th
 
 - **Direction matters** for every relation not listed as symmetric: `A SUPPLIES B` is not `B SUPPLIES A`, and `A ATTACKS B` is not `B ATTACKS A`.
 - **Name the question's subject** as `head` or `tail`, and include its counterparty when the question specifies one.
+- **What each relation counts** is in [relations.md](./relations.md).
 - **A broad relation covers the narrower ones under it:** a statement with `ATTACKS` also counts when the act is reported as `AIR_STRIKES`. A narrower relation covers only itself: `AIR_STRIKES` does not count for a reported `SHELLS`.
 - **Use a named relation type when it fits.** It lets the judge look for that relationship or act between the stated parties. Company relationships with known parties can be checked directly against the graph; geopolitical acts also have completion and location requirements (see [Acts](#acts)).
 - **Free text is also allowed.** A model reads the news and decides whether the relationship or act you described happened. The same subject, novelty and horizon requirements apply.
@@ -330,6 +332,8 @@ numi markets
 ```
 
 `price` holds the distribution of 31 numbers and `day` the day the market is on: `"day": 2` is the second number. Days that passed and days the market does not cover cannot be traded.
+
+What has to be reported for each `relation` is in [relations.md](./relations.md).
 
 `status` says where a market stands, and `status_until` when that ends:
 
