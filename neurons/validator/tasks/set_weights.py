@@ -9,7 +9,7 @@ from bittensor import SetWeights as SetWeightsIntent
 from bittensor import Subtensor, Wallet
 
 from neurons.validator.db.dkg_operations import DkgDatabaseOperations
-from neurons.validator.models.dkg import DkgScoreModel
+from neurons.validator.models.dkg import DkgScoreModel, DkgTraderProfitModel, DkgVaultFundingModel
 from neurons.validator.scheduler.task import AbstractTask
 from neurons.validator.utils.common.interval import BLOCK_DURATION
 from neurons.validator.utils.common.weights import U16_MAX, process_weights
@@ -20,6 +20,10 @@ SCORES_IN_EFFECT_AFTER = timedelta(hours=1)
 TOP_MINERS = 25
 WEIGHT_EXPONENT = 2
 ORDERING_SHARE = 0.02
+MAX_VAULT_SHARE = 0.5
+TRADERS_SHARE = 0.02
+# with fewer traders than this, the places left empty go to the forecasters
+TRADER_PLACES = 50
 
 
 class _RegisteredMiner(NamedTuple):
@@ -77,6 +81,52 @@ def _weights_from_scores(
         for rank, miner in enumerate(ranked, start=1)
     }
     return dict(sorted(weights.items()))
+
+
+def _vault_weight(
+    miners: list[_RegisteredMiner], funding: DkgVaultFundingModel | None
+) -> dict[int, float]:
+    if funding is None or funding.vault_share <= 0:
+        return {}
+
+    # found by its hotkey: a uid passes to another miner when the vault loses it
+    return {
+        miner.uid: min(funding.vault_share, MAX_VAULT_SHARE)
+        for miner in miners
+        if miner.hotkey == funding.vault_hotkey
+    }
+
+
+def _trader_weights(
+    miners: list[_RegisteredMiner], profits: list[DkgTraderProfitModel]
+) -> dict[int, float]:
+    registered = {(miner.uid, miner.hotkey) for miner in miners}
+    ranked = sorted(
+        (
+            profit
+            for profit in profits
+            if profit.profit_units > 0 and (profit.miner_uid, profit.miner_hotkey) in registered
+        ),
+        key=lambda profit: (-profit.profit_units, profit.miner_uid),
+    )
+    places = max(len(ranked), TRADER_PLACES)
+    # the first place is paid about twice the last one
+    parts = [2 - place / places for place in range(places)]
+
+    return {
+        profit.miner_uid: TRADERS_SHARE * part / sum(parts) for profit, part in zip(ranked, parts)
+    }
+
+
+def _with_the_markets(
+    forecasters: dict[int, float], vault: dict[int, float], traders: dict[int, float]
+) -> dict[int, float]:
+    left = 1 - sum(vault.values()) - sum(traders.values())
+
+    return {
+        uid: left * forecasters.get(uid, 0.0) + vault.get(uid, 0.0) + traders.get(uid, 0.0)
+        for uid in sorted(forecasters.keys() | vault.keys() | traders.keys())
+    }
 
 
 class SetWeights(AbstractTask):
@@ -305,9 +355,8 @@ class SetWeights(AbstractTask):
                 if not await self.time_to_set_weights():
                     return
 
-                scores = await self.dkg_operations.get_latest_scores(
-                    scored_until=datetime.now(timezone.utc) - SCORES_IN_EFFECT_AFTER
-                )
+                scored_until = datetime.now(timezone.utc) - SCORES_IN_EFFECT_AFTER
+                scores = await self.dkg_operations.get_latest_scores(scored_until)
 
                 if not scores:
                     self.logger.warning("No DKG scores in effect yet, weights not set.")
@@ -315,14 +364,23 @@ class SetWeights(AbstractTask):
 
                 metagraph = await chain_client.subnets.metagraph(self.netuid)
                 owner_uid = _owner_uid(metagraph)
-                weights = _weights_from_scores(_registered_miners(metagraph), scores, owner_uid)
+                miners = _registered_miners(metagraph)
+                forecasters = _weights_from_scores(miners, scores, owner_uid)
+                vault = _vault_weight(miners, await self.dkg_operations.get_vault_funding())
+                traders = _trader_weights(
+                    miners, await self.dkg_operations.get_latest_trader_profits(scored_until)
+                )
+                weights = _with_the_markets(forecasters, vault, traders)
 
                 self.logger.info(
                     "Weights from DKG scores",
                     extra={
                         "scored_at": scores[0].scored_at.isoformat(),
                         "miners_with_a_weight": len(weights),
-                        "all_to_owner": set(weights) == {owner_uid},
+                        "forecasters_all_to_owner": set(forecasters) == {owner_uid},
+                        "vault": vault,
+                        "traders_with_a_weight": len(traders),
+                        "traders_share": sum(traders.values()),
                     },
                 )
 

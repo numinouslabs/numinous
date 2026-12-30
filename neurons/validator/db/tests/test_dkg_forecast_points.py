@@ -181,6 +181,8 @@ class TestForecastPoints:
                 round_id="round-1",
                 deadline_at=datetime(2026, 10, 13, tzinfo=timezone.utc),
                 horizon_end_at=datetime(2026, 11, 12, tzinfo=timezone.utc),
+                vault_share=0.0,
+                vault_hotkey=None,
             ),
             [
                 DkgQuestionModel(

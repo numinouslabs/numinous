@@ -1,5 +1,6 @@
 import json
 from datetime import datetime, timedelta, timezone
+from decimal import Decimal
 from pathlib import Path
 from unittest.mock import ANY, MagicMock
 
@@ -10,7 +11,10 @@ from bittensor import Wallet, http_auth
 
 from neurons.validator.models.dkg_client import (
     ClosedRoundsPage,
+    ExecutedTradesPage,
+    MarketResultsPage,
     MinerScore,
+    OpenedMarketsPage,
     ResultsPage,
     RoundHashesPage,
     ScoringRun,
@@ -33,6 +37,69 @@ HASHES_PATH = f"/api/v3/dkg/rounds/{ROUND_ID}/hashes?offset=0"
 RESULTS_PATH = "/api/v3/dkg/results?since=2026-10-10T12:30:15Z&offset=0"
 SCORES_PATH = "/api/v3/dkg/scores"
 OTHER_MINER = "5D4gFKHHM9eBhre5oCs29KEiW5o6c9witqVUSyMzpw1gri1N"
+MARKET_ID = "041c5b65-1c81-43c4-ba23-26faf665249f"
+EXACT = "0.1234567890123456789012345678901234567891"
+
+OPENED_MARKETS = {
+    "markets": [
+        {
+            "id": MARKET_ID,
+            "head_id": "02f6f374-0544-54a9-82c5-810bb9ff9352",
+            "relation": "SIGNS_AGREEMENT",
+            "tail_id": "65ea72f0-9e81-56e9-b0f6-b66266a14ca2",
+            "place_id": None,
+            "opens_at": "2026-12-21T15:00:00Z",
+            "ends_at": "2027-01-13T15:00:00Z",
+            "opening_price": [EXACT] * 31,
+            "liquidity": EXACT,
+            "subsidy_units": 2000000000,
+            "vault_address": "0x054677B71b090750FC1C1968d78860D63a772FA7",
+        }
+    ],
+    "next_offset": None,
+}
+
+TRADES = {
+    "trades": [
+        {
+            "number": number,
+            "market_id": MARKET_ID,
+            "miner_uid": 196,
+            "miner_hotkey": MINER,
+            "shares": shares,
+            "price": [EXACT] * 31,
+            "price_version": number - 41,
+            "valid_until": "2026-12-21T15:18:34Z",
+            "limit_units": 10000000000,
+            "signature": "ab" * 64,
+            "executed_at": "2026-12-21T15:13:34.488684Z",
+        }
+        for number, shares in [(42, ["3"] + ["1"] * 30), (43, None)]
+    ],
+    "next_after": 43,
+}
+
+MARKET_RESULTS = {
+    "results": [
+        {
+            "market_id": MARKET_ID,
+            "version": 2,
+            "outcome": 1,
+            "reported_at": "2026-12-21T15:15:09.468778Z",
+            "decided_at": "2026-12-21T19:05:49.477701Z",
+            "payouts": [{"miner_uid": 196, "miner_hotkey": MINER, "payout_units": 1703363267}],
+        },
+        {
+            "market_id": "0f658c0e-1c81-43c4-ba23-26faf665249f",
+            "version": 2,
+            "outcome": None,
+            "reported_at": None,
+            "decided_at": "2026-12-21T20:25:04.841908Z",
+            "payouts": [],
+        },
+    ],
+    "next_offset": None,
+}
 
 CLOSED_ROUNDS = {
     "rounds": [
@@ -41,6 +108,8 @@ CLOSED_ROUNDS = {
             "deadline_at": "2026-10-13T18:00:00Z",
             "horizon_end_at": "2026-11-12T18:00:00Z",
             "reveal_round": 32713961,
+            "vault_share": 0.2,
+            "vault_hotkey": "5VaultHotkey",
             "questions": [
                 {
                     "id": QUESTION_ID,
@@ -235,6 +304,53 @@ class TestDkgClient:
                 mocked,
                 "/api/v3/dkg/results?since=2026-10-10T12:30:15Z&offset=50",
             )
+
+    async def test_get_opened_markets(self, client: DkgClient, wallet: Wallet):
+        path = "/api/v3/dkg/markets/opened?since=2026-10-10T12:30:15Z&offset=100"
+        with aioresponses() as mocked:
+            mocked.get(path, payload=OPENED_MARKETS)
+
+            page = await client.get_opened_markets(SINCE, 100)
+
+            assert page == OpenedMarketsPage.model_validate(OPENED_MARKETS)
+            assert page.markets[0].opening_price[0] == Decimal(EXACT)
+            assert page.markets[0].liquidity == Decimal(EXACT)
+            assert page.next_offset is None
+            assert_signed_for(wallet, STAGING_HOTKEY, mocked, path)
+
+    async def test_get_trades(self, client: DkgClient, wallet: Wallet):
+        path = "/api/v3/dkg/markets/trades?after=41"
+        with aioresponses() as mocked:
+            mocked.get(path, payload=TRADES)
+
+            page = await client.get_trades(41)
+
+            assert page == ExecutedTradesPage.model_validate(TRADES)
+            bought, left = page.trades
+            assert (bought.number, bought.shares[0], left.shares) == (42, "3", None)
+            assert bought.price[0] == Decimal(EXACT)
+            assert page.next_after == 43
+            assert_signed_for(wallet, STAGING_HOTKEY, mocked, path)
+
+    async def test_get_market_results(self, client: DkgClient, wallet: Wallet):
+        path = "/api/v3/dkg/markets/results?since=2026-10-10T12:30:15Z&offset=0"
+        with aioresponses() as mocked:
+            mocked.get(path, payload=MARKET_RESULTS)
+
+            page = await client.get_market_results(SINCE, 0)
+
+            assert page == MarketResultsPage.model_validate(MARKET_RESULTS)
+            reported, reopened = page.results
+            assert reported.reported_at == datetime(
+                2026, 12, 21, 15, 15, 9, 468778, tzinfo=timezone.utc
+            )
+            assert reported.payouts[0].payout_units == 1_703_363_267
+            assert (reported.version, reported.outcome) == (2, 1)
+            assert (reopened.outcome, reopened.reported_at, reopened.payouts) == (None, None, [])
+            assert reopened.decided_at == datetime(
+                2026, 12, 21, 20, 25, 4, 841908, tzinfo=timezone.utc
+            )
+            assert_signed_for(wallet, STAGING_HOTKEY, mocked, path)
 
     async def test_prod_calls_the_prod_backend_signed_for_its_hotkey(
         self, wallet: Wallet, logger: MagicMock

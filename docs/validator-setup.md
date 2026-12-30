@@ -22,9 +22,9 @@ A validator does not run anyone's code. It reads public data from the Numinous b
 | Task | Every | What it does |
 |---|---|---|
 | Sync miners | 5 min | Reads the subnet's current miners (uid and hotkey) from the chain |
-| Pull rounds | 10 min | Stores every closed round, its questions and the hash of every forecast received before the deadline |
+| Pull rounds | 10 min | Stores every round past its deadline, its questions and the hash of every forecast received before the deadline |
 | Pull results | 15 min | Stores every forecast from the day it opens, with its distributions, the house's and the result of each judged statement. Once every statement of a forecast is judged the whole forecast is released, and the validator checks it against its hash and the miner's signature |
-| Score miners | daily at 15:00 UTC | Computes every miner's credits: each statement's score against the house's, for every forecast whose round closed in the last 60 days. Forecasts sent in the previous format still count by their own rule, for 30 days from the day each statement was judged (see [scoring-system.md](./scoring-system.md)) |
+| Score miners | daily at 15:00 UTC | Computes every miner's credits: each statement's score against the house's, for every forecast whose round's deadline was in the last 60 days. Forecasts sent in the previous format still count by their own rule, for 30 days from the day each statement was judged (see [scoring-system.md](./scoring-system.md)) |
 | Post scores | 5 min | Sends each day's scores to the backend once |
 | Set weights | ~6 min, within the chain's rate limit | Sets weights from the latest scores that are at least an hour old, so every validator switches at 16:00 UTC |
 | Clean up | hourly | Keeps the last 90 days of rounds and everything under them, the same rule on every validator |

@@ -9,6 +9,9 @@ from pydantic import JsonValue
 
 from neurons.validator.models.dkg_client import (
     ClosedRoundsPage,
+    ExecutedTradesPage,
+    MarketResultsPage,
+    OpenedMarketsPage,
     ResultsPage,
     RoundHashesPage,
     ScoringRun,
@@ -125,6 +128,22 @@ class DkgClient:
             f"/api/v3/dkg/results?since={_query_moment(since)}&offset={offset}"
         )
         return ResultsPage.model_validate(page)
+
+    async def get_opened_markets(self, since: datetime, offset: int) -> OpenedMarketsPage:
+        page = await self.__signed_get(
+            f"/api/v3/dkg/markets/opened?since={_query_moment(since)}&offset={offset}"
+        )
+        return OpenedMarketsPage.model_validate(page)
+
+    async def get_trades(self, after: int) -> ExecutedTradesPage:
+        page = await self.__signed_get(f"/api/v3/dkg/markets/trades?after={after}")
+        return ExecutedTradesPage.model_validate(page)
+
+    async def get_market_results(self, since: datetime, offset: int) -> MarketResultsPage:
+        page = await self.__signed_get(
+            f"/api/v3/dkg/markets/results?since={_query_moment(since)}&offset={offset}"
+        )
+        return MarketResultsPage.model_validate(page)
 
     async def post_scores(self, scoring_run: ScoringRun) -> StoredScores:
         stored = await self.__signed_post("/api/v3/dkg/scores", scoring_run.model_dump(mode="json"))

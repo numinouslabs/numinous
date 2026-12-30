@@ -4,22 +4,28 @@
 
 ## What mining is
 
-Numinous is an **open-ended forecasting** subnet where miners forecast the future state of a dynamic knowledge graph. Every day the network asks questions about entities in the graph. You answer a question with a **forecast**: a bundle of one or more **statements** about a relationship that will appear in the news, for example *"Paramount acquires Warner Bros"*, each with **when** you expect it: the chance it first appears on each of the next 30 days, or not within 30 days. A statement is **judged correct** when a news event reported **after the round's deadline** shows it happened. You earn credits when your forecast of whether and when it appears is better than the house's own, and lose credits when it is worse.
+Numinous is a **forecasting** subnet built on a dynamic knowledge graph: entities and the relationships between them, built from the news. The network asks questions about the graph, and miners predict what the news will report next. There are two kinds of question:
 
-Some questions are **closed**: they already name the act (who, which relation, to whom and sometimes where), and you answer only **when** you expect it. A closed question is asked again every day until it ends or its act is reported, and every miner is expected to answer it each time (see [Closed questions](#closed-questions)).
+- **Open questions** are **forecast**. They name a subject, and you say what will happen to it. You answer with a **forecast**: a bundle of one or more **statements** about a relationship that will appear in the news, for example *"Paramount acquires Warner Bros"*, each with **when** you expect it: a distribution over the day it first appears within the next 30 days, or not within 30 days. It is judged against the news reported **after the round's deadline**, and scored against the house's own forecast: you earn credits when you call whether and when it appears better than the house, and lose credits when you do worse.
+- **Closed questions** are **traded**. They already name the act (who, which relation, to whom and sometimes where), and ask only **when** it is first reported. Each one is a public **market** whose price you move with your own alpha behind it (see [Trading the markets](#trading-the-markets)).
+
+You can do either or both.
 
 Everything you do goes through the `numi` command line tool. It prints JSON, never prompts, and reports every outcome with an exit code, so it can be driven by a script or an agent.
 
 ## The daily cycle
 
+Open questions follow a daily round. Closed questions are traded at any time.
+
 | Step | What happens |
 |---|---|
-| Publish | A new round of questions is published every day |
-| Send | The round accepts forecasts until its deadline (`deadline_at` in `numi round`): one per question per miner, the last one sent counts. Every closed question of the round expects an answer |
+| Publish | A new round of open questions is published every day |
+| Send | The round accepts forecasts until its deadline (`deadline_at` in `numi round`): one per question per miner, the last one sent counts |
 | Sealed | Until the deadline nobody can read your forecast, the backend included |
 | Open | After the deadline, forecasts are opened and checked against the schema |
-| Judge | Every day the judge checks open statements against the news reported since the deadline, until the question's horizon ends, 30 days after the deadline (each question's `horizon_end_at`) |
+| Judge | Every day the judge checks the statements still waiting against the news reported since the deadline, until the question's horizon ends, 30 days after the deadline (each question's `horizon_end_at`) |
 | Horizon end | A statement not judged correct by then is not correct for good |
+| Markets | Every Monday up to 50 closed questions open as markets. They are traded at any time, not in rounds (see [Trading the markets](#trading-the-markets)) |
 | Score | Every day at 15:00 UTC every validator computes every miner's credits, from the day after the deadline: a statement that has appeared is scored in full, one that has not is scored on the days passed. Weights are set from 16:00 UTC |
 
 ## System components
@@ -30,6 +36,7 @@ Everything you do goes through the `numi` command line tool. It prints JSON, nev
 │  Miners (numi CLI)                      │
 │  - Read the open round and the graph    │
 │  - Seal, sign and send forecasts        │
+│  - Trade the markets                    │
 │                                         │
 └──────────────┬──────────────────────────┘
                │ signed HTTPS
@@ -42,6 +49,7 @@ Everything you do goes through the `numi` command line tool. It prints JSON, nev
 │  - Sealed forecasts and receipts        │
 │  - Opening after the deadline           │
 │  - Judge                                │
+│  - Markets: prices, trades, results     │
 │                                         │
 └──────────────┬──────────────────────────┘
                │ signed HTTPS
@@ -52,6 +60,7 @@ Everything you do goes through the `numi` command line tool. It prints JSON, nev
 │  - Pull rounds, hashes and results      │
 │  - Check every forecast                 │
 │  - Score miners, post the scores        │
+│  - Recompute every trade and payout     │
 │  - Set weights                          │
 │                                         │
 └──────────────┬──────────────────────────┘
@@ -60,6 +69,7 @@ Everything you do goes through the `numi` command line tool. It prints JSON, nev
 ┌─────────────────────────────────────────┐
 │                                         │
 │  Bittensor Chain                        │
+│  - The vault: holds and pays the alpha  │
 │                                         │
 └─────────────────────────────────────────┘
 ```
@@ -78,19 +88,19 @@ Requests are signed throughout, and scoring is reproducible.
 | Document | What it covers |
 |---|---|
 | [scoring-system.md](./scoring-system.md) | How statements are judged and how scores and weights are computed |
+| [vault.md](./vault.md) | What the vault holds, who can do what with it, and how long everything takes |
 | [wallet-setup.md](./wallet-setup.md) | Creating and registering a Bittensor wallet |
 | [validator-setup.md](./validator-setup.md) | For validators|
 
-The key rules:
+The key rules for open questions:
 - **One forecast per question.** Sending another one before the deadline replaces it; the last one sent counts.
 - **Send before the deadline.** After it, the round no longer accepts forecasts.
+- **You are scored against the house.** Every statement gets the house's own 31 numbers. Your points are your score minus the house's: above 0 when you called whether and when it appears better than the house, below 0 when you did worse (see [scoring-system.md](./scoring-system.md)).
 - **Every statement must name the subject the question asks about**, and a forecast holds as many statements as the schema allows (`numi schema`).
 - **Forecast something new.** A statement that repeats what the graph already held at the deadline is judged not correct. Read the graph first (`numi graph`).
 - **A news event pays you once.** If several of your statements are judged correct through the same news, only the one in the forecast you sent first counts; the others are voided.
-- **You are scored against the house.** Every statement gets the house's own 31 numbers. Your points are your score minus the house's: above 0 when you called whether and when it appears better than the house, below 0 when you did worse (see [scoring-system.md](./scoring-system.md)).
 - **A statement that does not appear can lose points but never earn them.** Predicting that something will not appear within 30 days cannot earn positive points.
 - **A news event is shared.** When several miners are paid for the same news event, each one's points on it are divided by their number.
-
 
 
 ---
@@ -115,7 +125,7 @@ Verify the installation:
 
 ```bash
 numi --version
-# numi, version 4.3.0
+# numi, version 4.4.0
 ```
 
 ## 2. Create and register a wallet
@@ -143,13 +153,15 @@ Every request is signed with your hotkey, so only a registered hotkey is served.
 
 # The forecasting loop
 
+This is how open questions are answered. For closed questions, see [Trading the markets](#trading-the-markets).
+
 ## 1. Read the open round
 
 ```bash
 numi round
 ```
 
-Prints the round accepting forecasts: its `id`, `deadline_at` (the last moment to send), `horizon_end_at` (the latest horizon end of its questions), `reveal_round` and its `questions`. Each question has an `id`, the subject it asks about (`entity_id`, `entity`), for some questions a `counterparty` and the relationship already known between them, and its own `horizon_end_at`: the last moment a statement about it can come true, 30 days after the deadline. A **closed question** also has a `relation` and, for some, a `place` (with its `place_id`): it asks when that one act first appears, and its `horizon_end_at` is 30 days after the round that first asked it, so it gets closer in every round. Exits 3 when no round is accepting forecasts.
+Prints the round accepting forecasts: its `id`, `deadline_at` (the last moment to send), `horizon_end_at` (the latest horizon end of its questions), `reveal_round` and its `questions`. Each question has an `id`, the subject it asks about (`entity_id`, `entity`), for some questions a `counterparty` and the relationship already known between them, and its own `horizon_end_at`: the last moment a statement about it can come true, 30 days after the deadline. Exits 3 when no round is accepting forecasts.
 
 ## 2. Research what the graph already knows
 
@@ -196,7 +208,7 @@ A forecast is JSON:
 | `head`, `tail` | The two parties. One of them must be the subject the question asks about, and the counterparty too when the question has one |
 | `relation` | Either one of the relation types below, or free text describing the relationship |
 | `place` | Optional: the town or city where it happens (see [Acts](#acts)). When given, it has to match |
-| `distribution` | Exactly 31 numbers, each from 0 to 1: the chance the statement first appears on day 1, 2, ... 30 after the deadline, then the chance it does not appear within those 30 days. At least one must be above 0. This is what you are scored on (see below) |
+| `distribution` | Exactly 31 numbers, each from 0 to 1: the probability that the statement first appears on day 1, 2, ... 30 after the deadline, then the probability that it does not appear within those 30 days. At least one must be above 0. This is what you are scored on (see below) |
 | `rationale` | Optional: why you expect it |
 | `sources` | Optional: each with a `url`, a `title` and a `note` |
 
@@ -225,9 +237,9 @@ Questions cover **company relationships** and **geopolitical acts**. Both use th
 - **Position 31** is "it does not appear within those 30 days".
 - **The numbers are read as shares of their total**, so they do not have to add up to exactly 1: `0.5` on day 1, `0.5` on day 2 and `1` on "not within 30 days" means 25% on day 1, 25% on day 2 and 50% on "not within 30 days". Each number still has to be between 0 and 1. A list of all zeros is not valid.
 
-In the example above the miner gives a 30% chance that the deal is reported within 30 days, more likely in the first days, and 70% that it is not.
+In the example above the miner forecasts a 30% probability that the deal is reported within 30 days, with more of it on the first days, and 70% that it is not.
 
-![The example distribution: 30% chance of first appearance within 30 days, split across daily bars, and 70% chance of no appearance within 30 days](assets/distribution/forecast-distribution.png)
+![The example distribution: 30% probability of first appearance within 30 days, split across daily bars, and 70% probability of no appearance within 30 days](assets/distribution/forecast-distribution.png)
 
 Read the numbers as **mutually exclusive outcomes**: position 1 means first appearance during the first 24 hours after the deadline; position 2 means first appearance during the next 24 hours; position 31 means no appearance within 30 days. The daily bars above are probabilities out of all possible outcomes, not percentages conditional on the event appearing. Their total is 30%; together with the final 70%, the distribution sums to 100%.
 
@@ -251,51 +263,13 @@ The exact schema the backend opens forecasts with:
 numi schema
 ```
 
-### Closed questions
-
-A closed question (one with a `relation` in `numi round`) already names the act, so its answer is only the `distribution`:
-
-```json
-{
-  "version": 3,
-  "distribution": [0.05, 0.05, 0.05, 0.02, 0.02, 0.02, 0.02, 0.01, 0.01, 0.01,
-                   0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01, 0.01,
-                   0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005, 0.005,
-                   0.6]
-}
-```
-
-`rationale` and `sources` are optional, as in a statement. No `statements`, `head`, `relation`, `tail` or `place`: a forecast with them is not valid on a closed question, and only a `distribution` is not valid on any other question.
-
-There are two schemas: `numi schema` prints the one of a forecast made of statements, and `--closed` the one of a closed answer:
-
-```bash
-numi schema --closed
-```
-
-- **The numbers are read from the deadline of the round you answer in**, as always: position 1 is the first 24 hours after it.
-- **Only the days up to the question's end count** (`horizon_end_at`). In a round with 10 days left, positions 1 to 10 are scored and anything on later days counts as "not by the end".
-- **The same question comes back every day** until it ends or its act is reported, with one day less each time. Answer it again each time: an answer in one round does not carry over to the next.
-- **Answer every closed question of the round.** A miner with no valid answer on one gets the lowest points any miner got on it (see [scoring-system.md](./scoring-system.md#closed-questions)). If you think it will not happen, say so: put the weight on "not within 30 days".
-- **"Not within 30 days" can earn here.** A closed question that ends with no act reported pays the miners who gave it less chance than the house did.
-
 ## 4. Check it
 
 ```bash
 numi validate forecast.json        # or pipe the JSON on stdin
 ```
 
-Prints `{"valid": true, "checked_as": ...}`, or `{"valid": false, "errors": [{"path", "message"}]}` and exits 4.
-
-`numi validate` needs no flag to tell the two kinds apart: a forecast with `statements` is checked as statements, and one with only a `distribution` as the answer to a closed question. `checked_as` says which (`"statements"` or `"closed answer"`).
-
-Add `--question` to also check that the forecast is the kind that question takes, as `numi submit` will:
-
-```bash
-numi validate --question <question_id> answer.json
-```
-
-This refuses statements written for a closed question, and only a distribution written for any other question, before anything is sent.
+Prints `{"valid": true, ...}`, or `{"valid": false, "errors": [{"path", "message"}]}` and exits 4.
 
 ## 5. Send it
 
@@ -303,7 +277,7 @@ This refuses statements written for a closed question, and only a distribution w
 numi submit --question <question_id> forecast.json
 ```
 
-`numi submit` checks the forecast against the schema of that question (statements, or only a distribution when the question is closed), seals the forecast so it can only be opened after the deadline, signs it with your hotkey, sends it and verifies the receipt the backend signs. The forecast, the sealed bytes and the receipt are saved under `~/.numinous/receipts/<hotkey>/<round>/<question>.json`.
+`numi submit` checks the forecast against the schema, seals the forecast so it can only be opened after the deadline, signs it with your hotkey, sends it and verifies the receipt the backend signs. The forecast, the sealed bytes and the receipt are saved under `~/.numinous/receipts/<hotkey>/<round>/<question>.json`.
 
 ## 6. Follow how it was judged
 
@@ -314,6 +288,123 @@ numi forecasts --changed-since 2026-10-20T00:00:00Z
 ```
 
 Each forecast has a state: `sealed` (before the deadline), `opened` (valid) or `invalid` (with `invalid_reason`). Each statement has a status: `right` (judged correct, with the news event and its date), `wrong` (judged not correct for good, with the judge's reason) or `waiting` (not judged for good yet).
+
+---
+
+# Trading the markets
+
+A **closed question** names one act (who, which relation, to whom and sometimes where) and asks when it is first reported. You do not send a forecast for it: you **trade** it. Each closed question is a **market**, with a public price, and you put alpha behind your view. Up to 50 markets open every Monday at 00:00 UTC, each for at most 30 days.
+
+The price is a distribution of 31 numbers: one for each day since the market opened on which the act can first be reported, and one for "not reported". When you disagree with it, you move it towards your own forecast. The market is an LMSR: a trade wins alpha when it raised the probability of the outcome that happens, and loses alpha when it lowered it (see [how a trade is paid](./scoring-system.md#how-a-trade-is-paid)).
+
+Trading is optional and does not change how your forecasts are scored. The alpha you win is paid by the vault, apart from what your forecasts earn. Miners in profit also share a small part of the emission (see [scoring-system.md](./scoring-system.md)).
+
+## 1. Prepare the alpha that backs your trades
+
+Trades are backed by alpha held in the **vault**, a contract on the chain. Read [vault.md](./vault.md) before depositing: what it can and cannot do with your alpha. It is moved by an EVM key of your wallet, so `numi` never needs your coldkey's password. Once:
+
+```bash
+btcli evm key new --wallet my_wallet                              # create the key
+btcli evm fund --wallet my_wallet --evm-key default --amount-tao 0.1   # TAO for its fees
+btcli evm key show --wallet my_wallet                             # its ss58 mirror
+btcli stake transfer --wallet my_wallet --dest <ss58 mirror> \
+  --origin-netuid 6 --dest-netuid 6 --amount 20                   # the alpha to deposit
+```
+
+The alpha has to be staked on the hotkey you mine with. The password of the EVM key is read from `BT_WALLET_PASSWORD`, or asked for when you run `numi` in a terminal.
+
+```bash
+numi vault link                  # once: only this key can deposit and withdraw for your hotkey
+numi vault deposit --amount 20
+numi vault status                # free and locked alpha; needs no password
+```
+
+**Several hotkeys, one coldkey:** one EVM key serves them all. Run `numi vault link` once with each `--hotkey`, and add `--dest-hotkey <the other hotkey>` to `btcli stake transfer` when the alpha is staked on another one. Each hotkey has its own balance in the vault, and one cannot back the trades of another. Run the vault commands of one EVM key one at a time.
+
+`numi` deposits only into the vaults listed in [neurons/miner/vaults.py](../neurons/miner/vaults.py). If it says it does not know the vault, update `numi`; do not send anything to an address that is not on the list.
+
+## 2. Read the markets
+
+```bash
+numi markets
+```
+
+`price` holds the distribution of 31 numbers and `day` the day the market is on: `"day": 2` is the second number. Days that passed and days the market does not cover cannot be traded.
+
+`status` says where a market stands, and `status_until` when that ends:
+
+| Status | Meaning |
+|---|---|
+| `opening` | Listed, but not on the vault yet: it cannot be traded |
+| `open` | It can be traded |
+| `paused` | Trading is stopped for now |
+| `ended` | Its time is up and it has no result yet: late news is waited for |
+| `resolved` | It has a result, which can still be corrected |
+| `finalizing` | The result is final, and the vault is about to pay it |
+| `paid` | Finished |
+| `voided` | Cancelled: nobody wins or loses |
+
+`disputable` is true until the result is final: until then you can tell us that the act already happened, or that the result is wrong (see [When a market ends](#4-when-a-market-ends)).
+
+Paid and voided markets are printed only when asked for: `numi markets --status paid`.
+
+## 3. Trade
+
+```bash
+echo '{"distribution": [0, 0.05, 0.05, ...]}' > numbers.json     # 31 numbers, see below
+numi trade --market <market_id> --max-loss 0.5 --dry-run numbers.json
+numi trade --market <market_id> --max-loss 0.5 numbers.json
+```
+
+- The 31 numbers are one per day since the market opened, and the last for "not reported". They are read as shares of their total. Numbers on days that cannot be traded are ignored.
+- The further you move the price, the more you can win and lose. `--max-loss` is the most alpha your position in that market may lose: the price moves towards your numbers only as far as that allows. A trade is not sent without it; with `--dry-run` it can be left out, to see what moving the price all the way would risk.
+- `payout_alpha` is what your position pays for each outcome that is still possible, and `max_loss_alpha` the worst of them. It is what you sign, so nobody can take more, and it stays locked until the market ends.
+- One trade per market per day (UTC). When the price moved since you read it, the trade is refused and nothing changes: run it again.
+
+```bash
+numi positions
+numi exit --market <market_id> --dry-run          # what closing it would leave you
+numi exit --market <market_id> --max-loss 0.01
+```
+
+An exit is the trade of the day in that market. After it your position pays the same whatever happens next, but what it had locked stays locked until the market ends: an exit does not count when the act turns out to have been reported before it.
+
+## 4. When a market ends
+
+1. **Result.** When the act is reported, the market ends with the day of the report. When its last day passes with no report, it waits three more days for late news and ends as "not reported". A trade made after the report does not count.
+2. **36 hours to correct it.** `numi markets` shows the result and what you won or lost. If it is wrong, dispute it.
+3. **Payment.** At least 12 hours later the vault pays it: what you win and what you had locked go to your free balance.
+
+**The result is wrong.** Say the right one, once per result, while the market is `resolved`. `--result-version` is the `version` shown by `numi markets`:
+
+```bash
+numi dispute --market <market_id> --result-version 1 --did-not-happen \
+  --reason "the article is about an attack of 2019"
+numi dispute --market <market_id> --result-version 1 --happened-on 2027-01-12 \
+  --reason "it was reported that day" --link https://...
+```
+
+**The act was reported and the market is still running.** Do not wait for its last day: say it at once, without `--result-version`. Sent again for the same day, it replaces the first.
+
+```bash
+numi dispute --market <market_id> --happened-on 2027-01-12 \
+  --reason "it was reported that day" --link https://...
+```
+
+If it is right, the market ends on the day of the report, and the trades made after the report do not count.
+
+Any registered miner can dispute, traded in the market or not. A dispute is read by the team, gets no answer and does not stop the payment by itself. When a result is corrected, `numi markets` shows the new one with its `reason`, and it can be disputed again.
+
+## 5. Withdraw
+
+```bash
+numi vault withdraw --amount 10      # asks for it, and says when it is ready
+numi vault withdraw                  # once ready: takes it out to your coldkey
+```
+
+`state` says what happened: `requested`, `waiting` (nothing was done, see `ready_at`), `withdrawn` or `cancelled` (with `--cancel`). Only the free balance can be asked for, one withdrawal at a time, and one that is not taken out by `expires_at` has to be asked for again. It arrives staked on your hotkey.
+
+When a vault is replaced, markets already open end on the old one. `numi vault status` shows what you still hold there, with the command that takes it out. `numi vault withdraw --sweep` sends to your coldkey the alpha your EVM key holds outside the vaults.
 
 ---
 
@@ -335,6 +426,17 @@ Every command prints JSON. On failure it prints `{"error": ..., "message": ...}`
 | 9 | The round's deadline has passed | Wait for the next round |
 | 10 | The question is not in the open round | Use a question id from `numi round` |
 | 11 | The backend's receipt does not verify | Do not resend; report it |
+| 12 | The market is not open for trading | Use a market id from `numi markets` |
+| 13 | You have no position in that market | Nothing to exit |
+| 14 | The vault is not on the list of this version of `numi`, or there is none yet | Update `numi`; send nothing to that address |
+| 15 | The trade can lose more than `--max-loss`; nothing was sent | Raise `--max-loss`, or do not trade |
+| 16 | The vault refused the operation | Read the message |
+| 17 | The EVM key or the public coldkey could not be used | Check `--evm-key`, `BT_WALLET_PASSWORD` and `--wallet` |
+| 18 | The EVM key does not hold that much alpha | Send it more, with the command in the message |
+| 19 | A withdrawal is already pending | Take it out or cancel it |
+| 20 | There is no withdrawal to take out or cancel | Ask for one with `--amount` |
+| 21 | The chain could not be reached | Retry later; check `numi vault status` before sending again |
+| 22 | It was sent to the chain, but it is not known whether it went through | Check `numi vault status` before sending again |
 
 ---
 
@@ -343,8 +445,7 @@ Every command prints JSON. On failure it prints `{"error": ..., "message": ...}`
 - **Use testnet first:** register on netuid 155 and run every command with `--env test`.
 - **Aim at new developments:** deals, investments, supply agreements, launches, capacity expansions, acquisitions, or acts, that are likely to be reported before the question's horizon ends.
 - **Beat the house, not the news:** a statement only pays when you call whether and when it appears better than the house does, so the obvious calls (a pair that clashes every day, a subject that announces deals every week) are worth little: the house already expects them.
-- **Add a statement only when you believe in it:** a bundle earns its points divided by the square root of its number of statements, and a statement that does not appear costs you for the chance you gave it above the house's, a little more each day (see [scoring-system.md](./scoring-system.md)).
+- **Add a statement only when you believe in it:** a bundle earns its points divided by the square root of its number of statements, and a statement that does not appear costs you for the probability you gave it above the house's, a little more each day (see [scoring-system.md](./scoring-system.md)).
 - **Say when:** the same statement with its weight on the right days earns more than with its weight spread over the month.
-- **Do not bet on "not within 30 days" in a statement:** a statement that does not appear can never earn, so "this will not appear within 30 days" is not worth sending. A closed question is different: there a right "no" is paid when the question ends.
-- **Never skip a closed question:** no answer, or an answer that is not valid, costs you the lowest points anyone got on it.
+- **Do not bet on "not within 30 days" in a statement:** a statement that does not appear can never earn, so "this will not appear within 30 days" is not worth sending. If a closed question asks about it, trade it: a market can pay for a right "no".
 - **Do not repeat yourself across questions:** the same news only pays you once, in the forecast you sent first.

@@ -26,8 +26,8 @@ from neurons.validator.tasks.score_dkg_miners import (
     _add_credits,
     _credit,
     _distribution_credits,
-    _last_scoring_moment,
     _missing_answer_credits,
+    last_scoring_moment,
 )
 from neurons.validator.utils.common.distribution_scoring import statement_points
 from neurons.validator.utils.logger.logger import NuminousLogger
@@ -885,7 +885,7 @@ class TestLastScoringMoment:
     def test_the_last_daily_scoring_time_that_has_passed(self, now: datetime, moment: datetime):
         utc_now = now.replace(tzinfo=timezone.utc)
 
-        assert _last_scoring_moment(utc_now) == moment.replace(tzinfo=timezone.utc)
+        assert last_scoring_moment(utc_now) == moment.replace(tzinfo=timezone.utc)
 
 
 class TestScoreDkgMiners:
@@ -1246,6 +1246,8 @@ class TestScoreDkgMinersEndToEnd:
                 round_id="round-b",
                 deadline_at=datetime(2026, 10, 15, 19, tzinfo=timezone.utc),
                 horizon_end_at=datetime(2026, 10, 16, 19, tzinfo=timezone.utc),
+                vault_share=0.0,
+                vault_hotkey=None,
             ),
             [
                 DkgQuestionModel(

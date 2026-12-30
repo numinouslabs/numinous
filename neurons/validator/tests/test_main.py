@@ -2,6 +2,7 @@ import asyncio
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
+from bittensor import storage
 
 from neurons.validator.main import main
 from neurons.validator.utils.config import ValidatorSettings
@@ -11,7 +12,9 @@ from neurons.validator.utils.config import ValidatorSettings
 @patch("neurons.validator.main.DbCleaner", spec=True)
 @patch("neurons.validator.main.SetWeights", spec=True)
 @patch("neurons.validator.main.PostDkgScores", spec=True)
+@patch("neurons.validator.main.ScoreDkgTraders", spec=True)
 @patch("neurons.validator.main.ScoreDkgMiners", spec=True)
+@patch("neurons.validator.main.PullDkgMarkets", spec=True)
 @patch("neurons.validator.main.PullDkgResults", spec=True)
 @patch("neurons.validator.main.PullDkgRounds", spec=True)
 @patch("neurons.validator.main.SyncMinersMetadata", spec=True)
@@ -28,7 +31,9 @@ class TestValidatorMain:
         mock_sync_miners,
         mock_pull_dkg_rounds,
         mock_pull_dkg_results,
+        mock_pull_dkg_markets,
         mock_score_dkg_miners,
+        mock_score_dkg_traders,
         mock_post_dkg_scores,
         mock_set_weights,
         mock_db_cleaner,
@@ -79,6 +84,7 @@ class TestValidatorMain:
             mock_metagraph = MagicMock()
             mock_metagraph.hotkeys = ["hk0", "hk1", "hk2", "hk3", "hk4"]
             mock_async_subtensor.subnets.metagraph = AsyncMock(return_value=mock_metagraph)
+            mock_async_subtensor.query = AsyncMock(return_value=945)
 
             MockAsyncSubtensor.return_value.__aenter__ = AsyncMock(
                 return_value=mock_async_subtensor
@@ -140,10 +146,22 @@ class TestValidatorMain:
                 dkg_client=MockDkgClient.return_value,
                 logger=mock_logger,
             )
+            mock_pull_dkg_markets.assert_called_once_with(
+                interval_seconds=600.0,
+                dkg_operations=MockDkgDatabaseOperations.return_value,
+                dkg_client=MockDkgClient.return_value,
+                logger=mock_logger,
+            )
             mock_score_dkg_miners.assert_called_once_with(
                 interval_seconds=300.0,
                 dkg_operations=MockDkgDatabaseOperations.return_value,
                 logger=mock_logger,
+            )
+            mock_score_dkg_traders.assert_called_once_with(
+                interval_seconds=300.0,
+                dkg_operations=MockDkgDatabaseOperations.return_value,
+                logger=mock_logger,
+                chain_id=945,
             )
             mock_post_dkg_scores.assert_called_once_with(
                 interval_seconds=300.0,
@@ -187,6 +205,9 @@ class TestValidatorMain:
             MockAsyncSubtensor.return_value.__aenter__.assert_awaited_once()
             MockAsyncSubtensor.return_value.__aexit__.assert_awaited_once()
 
+            # Verify the chain ID is read from the chain
+            mock_async_subtensor.query.assert_awaited_once_with(storage.EVMChainId.ChainId)
+
             # Verify scheduler was started
             mock_scheduler.start.assert_awaited_once()
 
@@ -198,7 +219,9 @@ class TestValidatorMain:
                 mock_sync_miners.return_value,
                 mock_pull_dkg_rounds.return_value,
                 mock_pull_dkg_results.return_value,
+                mock_pull_dkg_markets.return_value,
                 mock_score_dkg_miners.return_value,
+                mock_score_dkg_traders.return_value,
                 mock_post_dkg_scores.return_value,
                 mock_set_weights.return_value,
                 mock_db_cleaner.return_value,

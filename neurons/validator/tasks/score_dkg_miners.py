@@ -182,7 +182,7 @@ def _add_credits(
     )
 
 
-def _last_scoring_moment(now: datetime) -> datetime:
+def last_scoring_moment(now: datetime) -> datetime:
     today = datetime.combine(now.date(), DAILY_SCORING_TIME)
     return today if now >= today else today - timedelta(days=1)
 
@@ -217,7 +217,7 @@ class ScoreDkgMiners(AbstractTask):
         return self.interval
 
     async def run(self):
-        moment = _last_scoring_moment(datetime.now(timezone.utc))
+        moment = last_scoring_moment(datetime.now(timezone.utc))
 
         if await self.dkg_operations.get_last_scored_at() == moment:
             return
