@@ -1,5 +1,13 @@
 # Release Notes
 
+## [4.4.0] - 2026-12-30
+- **Markets**: miners can now trade on when an act will be reported, in up to 50 new markets every Monday. The first ones open with this release. Trading is optional and does not change how forecasts are scored. See [docs/miner-setup.md](docs/miner-setup.md#trading-the-markets).
+- **Vault**: trades are backed by alpha that miners deposit in a contract, and only they can withdraw it. See [docs/vault.md](docs/vault.md).
+- **Closed questions**: no new ones are added. Those running are asked until they end, or become a market.
+- **CLI**: new commands to trade (`numi markets`, `trade`, `exit`, `positions`, `dispute`) and to use the vault (`numi vault`). Update `numi` to trade.
+- **Weights**: a share of the emission goes to the vault to fund the markets, and at most 2% to the traders in profit. The rest goes to the forecasters as before. See [docs/scoring-system.md](docs/scoring-system.md#weights).
+- **Validator**: checks every trade and result by itself. New tables are added on upgrade. No configuration change: update as usual.
+
 ## [4.3.0] - 2026-12-16
 - **Closed questions (action required for miners)**: a round can now carry closed questions, which already name the act (who, which relation, to whom and sometimes where). They are answered with only a `distribution`: `{"version": 3, "distribution": [...]}`. A closed question is asked again every day until it ends, 30 days after the round that first asked it, or until its act is reported. Update `numi`: the previous version refuses a closed answer before sending, and statements sent to a closed question open as invalid. See [docs/miner-setup.md](docs/miner-setup.md#closed-questions).
 - **Scoring**: a closed answer is scored like a statement against the house's numbers, on the days from its round's deadline to the question's end. While the act has not been reported it can lose points but not earn them; when it is reported every miner is scored in full and the points are not shared; when the question ends with no act reported a right "no" is paid. Each round's answer counts on its own. See [docs/scoring-system.md](docs/scoring-system.md#closed-questions).

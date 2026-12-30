@@ -14,15 +14,22 @@ from freezegun import freeze_time
 
 import neurons.validator.tasks.set_weights as set_weights
 from neurons.validator.db.dkg_operations import DkgDatabaseOperations
-from neurons.validator.models.dkg import DkgScoreModel
+from neurons.validator.models.dkg import DkgScoreModel, DkgTraderProfitModel, DkgVaultFundingModel
 from neurons.validator.tasks.set_weights import (
+    MAX_VAULT_SHARE,
     ORDERING_SHARE,
     SCORES_IN_EFFECT_AFTER,
+    TOP_MINERS,
+    TRADER_PLACES,
+    TRADERS_SHARE,
     SetWeights,
     _owner_uid,
     _registered_miners,
     _RegisteredMiner,
+    _trader_weights,
+    _vault_weight,
     _weights_from_scores,
+    _with_the_markets,
 )
 from neurons.validator.utils.common.interval import BLOCK_DURATION
 from neurons.validator.utils.logger.logger import NuminousLogger
@@ -63,6 +70,100 @@ def metagraph_of(uids: list[int], hotkeys: list[str]) -> MagicMock:
 
 def ordering(rank: int, ranked_miners: int) -> float:
     return ORDERING_SHARE / rank / sum(1 / position for position in range(1, ranked_miners + 1))
+
+
+def profits_of(profit_by_miner: dict[tuple[int, str], int]) -> list[DkgTraderProfitModel]:
+    return [
+        DkgTraderProfitModel(
+            miner_uid=uid, miner_hotkey=hotkey, scored_at=SCORED_AT, profit_units=units
+        )
+        for (uid, hotkey), units in profit_by_miner.items()
+    ]
+
+
+class TestWeightsOfTheMarkets:
+    MINERS = [registered(uid, 100 + uid) for uid in range(1, 6)]
+
+    def test_the_vault_gets_its_share_on_the_uid_of_its_hotkey_and_never_above_the_maximum(self):
+        assert _vault_weight(
+            self.MINERS, DkgVaultFundingModel(vault_share=0.2, vault_hotkey="hotkey4")
+        ) == {4: 0.2}
+        assert _vault_weight(
+            self.MINERS, DkgVaultFundingModel(vault_share=0.9, vault_hotkey="hotkey4")
+        ) == {4: MAX_VAULT_SHARE}
+
+    @pytest.mark.parametrize(
+        "funding",
+        [
+            None,
+            DkgVaultFundingModel(vault_share=0.2, vault_hotkey=None),
+            DkgVaultFundingModel(vault_share=0.2, vault_hotkey="not registered"),
+            DkgVaultFundingModel(vault_share=0.0, vault_hotkey="hotkey4"),
+        ],
+    )
+    def test_without_a_registered_vault_or_a_share_nothing_goes_to_it(self, funding):
+        assert _vault_weight(self.MINERS, funding) == {}
+
+    def test_only_registered_traders_with_a_profit_are_paid_by_their_rank(self):
+        profits = profits_of(
+            {
+                (1, "hotkey1"): 5,
+                (2, "hotkey2"): 900,
+                (3, "hotkey3"): -40,
+                (4, "another hotkey"): 10_000,
+                (5, "hotkey5"): 70,
+            }
+        )
+
+        weights = _trader_weights(self.MINERS, profits)
+
+        assert sorted(weights, key=weights.get, reverse=True) == [2, 5, 1]
+
+    @pytest.mark.parametrize("traders", [TRADER_PLACES, 120])
+    def test_the_traders_share_is_paid_whole_once_every_place_is_taken(self, traders):
+        weights = self._weights_of(traders)
+
+        assert sum(weights) == pytest.approx(TRADERS_SHARE)
+        assert weights == sorted(weights, reverse=True)
+        assert weights[0] / weights[-1] == pytest.approx(2, abs=0.05)
+
+    def test_a_trader_alone_gets_one_place_and_not_the_whole_share(self):
+        assert self._weights_of(1) == pytest.approx([self._weights_of(TRADER_PLACES)[0]])
+        assert self._weights_of(1)[0] < TRADERS_SHARE / 30
+
+    @pytest.mark.parametrize("scored", [TOP_MINERS + 1, 60, 250])
+    def test_every_trader_is_paid_more_than_a_forecaster_outside_the_top(self, scored):
+        miners = [registered(uid, uid) for uid in range(scored)]
+        scores = scores_of({(uid, f"hotkey{uid}"): 300.0 - uid for uid in range(scored)})
+
+        forecasters = _weights_from_scores(miners, scores, OWNER_UID)
+
+        outside_the_top = sorted(forecasters.values(), reverse=True)[TOP_MINERS]
+        assert self._weights_of(TRADER_PLACES)[-1] > outside_the_top
+
+    def _weights_of(self, traders: int) -> list[float]:
+        miners = [registered(uid, uid) for uid in range(traders)]
+        profits = profits_of({(uid, f"hotkey{uid}"): 1000 - uid for uid in range(traders)})
+        return list(_trader_weights(miners, profits).values())
+
+    def test_the_forecasters_share_what_the_vault_and_the_traders_leave(self):
+        combined = _with_the_markets({1: 0.75, 2: 0.25}, {4: 0.2}, {2: 0.0004, 3: 0.0002})
+
+        left = 1 - 0.2 - 0.0006
+        assert combined == pytest.approx(
+            {1: 0.75 * left, 2: 0.25 * left + 0.0004, 3: 0.0002, 4: 0.2}
+        )
+        assert sum(combined.values()) == pytest.approx(1.0)
+
+    def test_the_vault_and_the_traders_are_paid_when_no_forecaster_has_a_score(self):
+        forecasters = _weights_from_scores(self.MINERS, [], OWNER_UID)
+
+        combined = _with_the_markets(forecasters, {4: 0.2}, {1: 0.0004})
+
+        assert combined == pytest.approx({OWNER_UID: 0.7996, 4: 0.2, 1: 0.0004})
+
+    def test_without_markets_the_weights_are_the_forecasters_alone(self):
+        assert _with_the_markets({1: 0.75, 2: 0.25}, {}, {}) == {1: 0.75, 2: 0.25}
 
 
 class TestWeightsFromScores:
@@ -227,6 +328,8 @@ class TestSetWeights:
     @pytest.fixture
     def dkg_operations(self) -> AsyncMock:
         dkg_operations = AsyncMock(spec=DkgDatabaseOperations)
+        dkg_operations.get_vault_funding.return_value = None
+        dkg_operations.get_latest_trader_profits.return_value = []
         dkg_operations.get_latest_scores.return_value = scores_of(
             {(1, "hotkey1"): 2.0, (3, "hotkey3"): 1.0}
         )
@@ -501,6 +604,30 @@ class TestSetWeights:
                 set_weights_task.logger.error.assert_called_with(expected_log, extra=extra)
 
     @freeze_time("2026-10-16 17:30:00")
+    async def test_run_pays_the_vault_and_the_traders_first(
+        self, set_weights_task: SetWeights, mock_subtensor: MagicMock, dkg_operations: AsyncMock
+    ):
+        set_weights_task.last_set_weights_at = time.time() - 101 * BLOCK_DURATION
+        neurons = mock_subtensor.chain_client.subnets.metagraph.return_value.neurons
+        _, vault, trader = neurons
+        dkg_operations.get_vault_funding.return_value = DkgVaultFundingModel(
+            vault_share=0.2, vault_hotkey=vault.hotkey
+        )
+        dkg_operations.get_latest_trader_profits.return_value = profits_of(
+            {(trader.uid, trader.hotkey): 10}
+        )
+
+        await set_weights_task.run()
+
+        dkg_operations.get_latest_trader_profits.assert_awaited_once_with(
+            datetime(2026, 10, 16, 17, 30, tzinfo=timezone.utc) - SCORES_IN_EFFECT_AFTER
+        )
+        submitted = mock_subtensor.chain_client.execute.await_args.args[0]
+        sent = dict(zip(submitted.uids, submitted.weights))
+        assert sent[vault.uid] == pytest.approx(0.2, abs=1e-5)
+        assert sum(sent.values()) == pytest.approx(1.0)
+
+    @freeze_time("2026-10-16 17:30:00")
     async def test_run_sets_the_weights_of_the_scores_in_effect(
         self, set_weights_task: SetWeights, mock_subtensor: MagicMock, dkg_operations: AsyncMock
     ):
@@ -510,8 +637,7 @@ class TestSetWeights:
         await unit.run()
 
         dkg_operations.get_latest_scores.assert_awaited_once_with(
-            scored_until=datetime(2026, 10, 16, 17, 30, tzinfo=timezone.utc)
-            - SCORES_IN_EFFECT_AFTER
+            datetime(2026, 10, 16, 17, 30, tzinfo=timezone.utc) - SCORES_IN_EFFECT_AFTER
         )
         submitted_intent = mock_subtensor.chain_client.execute.await_args.args[0]
         assert submitted_intent.uids == [1, 3]
@@ -521,7 +647,10 @@ class TestSetWeights:
             extra={
                 "scored_at": SCORED_AT.isoformat(),
                 "miners_with_a_weight": 2,
-                "all_to_owner": False,
+                "forecasters_all_to_owner": False,
+                "vault": {},
+                "traders_with_a_weight": 0,
+                "traders_share": 0,
             },
         )
         assert [call.args[0] for call in unit.logger.debug.call_args_list] == [
@@ -613,7 +742,7 @@ class TestSetWeights:
         submitted_intent = mock_subtensor.chain_client.execute.await_args.args[0]
         assert submitted_intent.uids == [1]
         assert submitted_intent.weights == pytest.approx([1.0])
-        assert unit.logger.info.call_args.kwargs["extra"]["all_to_owner"] is True
+        assert unit.logger.info.call_args.kwargs["extra"]["forecasters_all_to_owner"] is True
 
     async def test_run_sets_no_weights_without_scores_in_effect(
         self, set_weights_task: SetWeights, mock_subtensor: MagicMock, dkg_operations: AsyncMock

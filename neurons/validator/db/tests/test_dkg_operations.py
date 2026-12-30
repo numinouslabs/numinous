@@ -28,6 +28,8 @@ def make_round(round_id: str, deadline_day: int) -> DkgRoundModel:
         round_id=round_id,
         deadline_at=datetime(2026, 10, deadline_day, 0, 0, tzinfo=timezone.utc),
         horizon_end_at=datetime(2026, 11, deadline_day, 0, 0, tzinfo=timezone.utc),
+        vault_share=0.0,
+        vault_hotkey=None,
     )
 
 
@@ -121,6 +123,25 @@ class TestDkgDatabaseOperations:
     def test_init_rejects_anything_but_a_db_client(self):
         with pytest.raises(TypeError):
             DkgDatabaseOperations(db_client="not a client")
+
+    async def test_the_vault_is_funded_as_the_newest_round_says(
+        self, dkg_operations: DkgDatabaseOperations
+    ):
+        assert await dkg_operations.get_vault_funding() is None
+        for round_id, day, share, hotkey in (
+            ("newest", 9, 0.2, "5Vault"),
+            ("oldest", 7, 0.1, "5Old"),
+        ):
+            await dkg_operations.save_round(
+                make_round(round_id, day).model_copy(
+                    update={"vault_share": share, "vault_hotkey": hotkey}
+                ),
+                [],
+            )
+
+        funding = await dkg_operations.get_vault_funding()
+
+        assert (funding.vault_share, funding.vault_hotkey) == (0.2, "5Vault")
 
     async def test_last_complete_round_deadline_on_an_empty_db(
         self, dkg_operations: DkgDatabaseOperations

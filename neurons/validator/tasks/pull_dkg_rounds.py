@@ -14,6 +14,8 @@ def _round_model(closed_round: DkgRoundResponse) -> DkgRoundModel:
         round_id=closed_round.id,
         deadline_at=closed_round.deadline_at,
         horizon_end_at=closed_round.horizon_end_at,
+        vault_share=closed_round.vault_share,
+        vault_hotkey=closed_round.vault_hotkey,
     )
 
 

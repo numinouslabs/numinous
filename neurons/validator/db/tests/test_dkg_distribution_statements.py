@@ -157,6 +157,8 @@ class TestDistributionStatements:
                 round_id=round_id,
                 deadline_at=deadline_at,
                 horizon_end_at=deadline_at + timedelta(days=30),
+                vault_share=0.0,
+                vault_hotkey=None,
             ),
             [
                 DkgQuestionModel(

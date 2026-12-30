@@ -30,6 +30,8 @@ def make_round(round_id: str, deadline_day: int) -> DkgRoundResponse:
         id=round_id,
         deadline_at=datetime(2026, 10, deadline_day, 0, 0, tzinfo=timezone.utc),
         horizon_end_at=datetime(2026, 11, deadline_day, 0, 0, tzinfo=timezone.utc),
+        vault_share=0.2,
+        vault_hotkey="5VaultHotkey",
         questions=[
             DkgQuestionResponse(
                 id=f"{round_id}-question-1",
@@ -161,6 +163,9 @@ class TestPullDkgRounds:
 
         await task.run()
 
+        assert await db_client.many(
+            "SELECT round_id, vault_share, vault_hotkey FROM dkg_rounds"
+        ) == [("round-1", 0.2, "5VaultHotkey")]
         assert dkg_client.get_round_hashes.call_args_list == [
             call("round-1", 0),
             call("round-1", 1000),

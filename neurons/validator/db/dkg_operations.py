@@ -9,11 +9,17 @@ from neurons.validator.models.dkg import (
     DkgForecastHashModel,
     DkgForecastModel,
     DkgForecastPointsModel,
+    DkgMarketModel,
+    DkgMarketPayoutModel,
+    DkgMarketResultModel,
+    DkgMarketTradeModel,
     DkgMinerModel,
     DkgQuestionModel,
     DkgRoundModel,
     DkgScoreModel,
     DkgStatementResultModel,
+    DkgTraderProfitModel,
+    DkgVaultFundingModel,
 )
 
 DKG_HISTORY = timedelta(days=90)
@@ -131,11 +137,86 @@ _DELETE_EXPIRED = [
     """,
 ]
 
+_EXPIRED_MARKETS = """
+    SELECT market_id FROM dkg_markets
+    WHERE outcome IS NOT NULL AND julianday(result_decided_at) <= julianday(:expired_until)
+"""
+
+_RUNNING_AT_THE_MOMENT = """
+    outcome IS NULL OR julianday(result_decided_at) > julianday(:moment)
+"""
+
+_ENDED_IN_THE_WINDOW = """
+    outcome IS NOT NULL
+    AND julianday(result_decided_at) > julianday(:ended_after)
+    AND julianday(result_decided_at) <= julianday(:moment)
+"""
+
 _DELETE_EXPIRED_RECORDS = [
+    """
+        DELETE FROM dkg_trader_profits WHERE ROWID IN (
+            SELECT ROWID FROM dkg_trader_profits
+            WHERE julianday(scored_at) <= julianday(:expired_until)
+            LIMIT :batch_size
+        )
+        RETURNING ROWID
+    """,
+    """
+        DELETE FROM dkg_trader_scorings WHERE ROWID IN (
+            SELECT ROWID FROM dkg_trader_scorings
+            WHERE julianday(scored_at) <= julianday(:expired_until)
+            LIMIT :batch_size
+        )
+        RETURNING ROWID
+    """,
+    """
+        DELETE FROM dkg_market_pulls WHERE ROWID IN (
+            SELECT ROWID FROM dkg_market_pulls
+            WHERE
+                julianday(started_at) <= julianday(:expired_until)
+                AND started_at != (SELECT MAX(started_at) FROM dkg_market_pulls)
+            LIMIT :batch_size
+        )
+        RETURNING ROWID
+    """,
     """
         DELETE FROM dkg_scores WHERE ROWID IN (
             SELECT ROWID FROM dkg_scores
             WHERE julianday(scored_at) <= julianday(:expired_until)
+            LIMIT :batch_size
+        )
+        RETURNING ROWID
+    """,
+    f"""
+        DELETE FROM dkg_market_payouts WHERE ROWID IN (
+            SELECT ROWID FROM dkg_market_payouts
+            WHERE market_id IN ({_EXPIRED_MARKETS})
+            LIMIT :batch_size
+        )
+        RETURNING ROWID
+    """,
+    f"""
+        DELETE FROM dkg_market_trades WHERE ROWID IN (
+            SELECT ROWID FROM dkg_market_trades
+            WHERE market_id IN ({_EXPIRED_MARKETS})
+            LIMIT :batch_size
+        )
+        RETURNING ROWID
+    """,
+    """
+        DELETE FROM dkg_markets WHERE ROWID IN (
+            SELECT market.ROWID FROM dkg_markets AS market
+            WHERE
+                market.outcome IS NOT NULL
+                AND julianday(market.result_decided_at) <= julianday(:expired_until)
+                AND NOT EXISTS (
+                    SELECT 1 FROM dkg_market_trades AS trade
+                    WHERE trade.market_id = market.market_id
+                )
+                AND NOT EXISTS (
+                    SELECT 1 FROM dkg_market_payouts AS payout
+                    WHERE payout.market_id = market.market_id
+                )
             LIMIT :batch_size
         )
         RETURNING ROWID
@@ -278,6 +359,240 @@ class DkgDatabaseOperations:
         row = await self.__db_client.one(
             """
                 SELECT MAX(started_at) FROM dkg_results_pulls
+            """
+        )
+        return datetime.fromisoformat(row[0]) if row[0] else None
+
+    async def save_markets(self, markets: list[DkgMarketModel]) -> None:
+        await self.__db_client.insert_many(
+            _insert_ignoring_repeats("dkg_markets", DkgMarketModel), _rows(markets)
+        )
+
+    async def save_trades(self, trades: list[DkgMarketTradeModel]) -> None:
+        await self.__db_client.insert_many(
+            _insert_ignoring_repeats("dkg_market_trades", DkgMarketTradeModel), _rows(trades)
+        )
+
+    async def save_market_results(
+        self, results: list[DkgMarketResultModel], payouts: list[DkgMarketPayoutModel]
+    ) -> None:
+        for result in results:
+            await self.__db_client.update(
+                """
+                    UPDATE dkg_markets
+                    SET
+                        outcome = ?,
+                        reported_at = ?,
+                        result_version = ?,
+                        result_decided_at = ?,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE market_id = ?
+                """,
+                [
+                    result.outcome,
+                    result.reported_at.isoformat() if result.reported_at else None,
+                    result.version,
+                    result.decided_at.isoformat(),
+                    result.market_id,
+                ],
+            )
+            # a corrected result can leave a miner out, so the payouts held are replaced as a whole
+            await self.__db_client.delete(
+                """
+                    DELETE FROM dkg_market_payouts WHERE market_id = ? RETURNING ROWID
+                """,
+                [result.market_id],
+            )
+
+        await self.__db_client.insert_many(
+            _insert_overwriting_repeats(
+                "dkg_market_payouts", DkgMarketPayoutModel, ["market_id", "miner_hotkey"]
+            ),
+            _rows(payouts),
+        )
+
+    async def get_stored_market_ids(self, market_ids: list[str]) -> set[str]:
+        if not market_ids:
+            return set()
+
+        placeholders = ", ".join(["?"] * len(market_ids))
+        rows = await self.__db_client.many(
+            f"""
+                SELECT market_id FROM dkg_markets WHERE market_id IN ({placeholders})
+            """,
+            market_ids,
+        )
+        return {row[0] for row in rows}
+
+    async def get_last_market_opening(self) -> datetime | None:
+        row = await self.__db_client.one(
+            """
+                SELECT MAX(opens_at) FROM dkg_markets
+            """
+        )
+        return datetime.fromisoformat(row[0]) if row[0] else None
+
+    async def get_last_trade_number(self) -> int:
+        row = await self.__db_client.one(
+            """
+                SELECT COALESCE(MAX(number), 0) FROM dkg_market_trades
+            """
+        )
+        return row[0]
+
+    async def get_last_result_decision(self) -> datetime | None:
+        row = await self.__db_client.one(
+            """
+                SELECT MAX(result_decided_at) FROM dkg_markets
+            """
+        )
+        return datetime.fromisoformat(row[0]) if row[0] else None
+
+    async def record_market_pull(self, started_at: datetime) -> None:
+        await self.__db_client.insert(
+            """
+                INSERT INTO dkg_market_pulls (started_at) VALUES (?)
+            """,
+            [started_at.isoformat()],
+        )
+
+    async def get_last_market_pull(self) -> datetime | None:
+        row = await self.__db_client.one(
+            """
+                SELECT MAX(started_at) FROM dkg_market_pulls
+            """
+        )
+        return datetime.fromisoformat(row[0]) if row[0] else None
+
+    async def get_running_markets(self, moment: datetime) -> list[DkgMarketModel]:
+        rows = await self.__db_client.many(
+            f"""
+                SELECT {', '.join(_columns(DkgMarketModel))} FROM dkg_markets
+                WHERE
+                    julianday(opens_at) <= julianday(:moment)
+                    AND ({_RUNNING_AT_THE_MOMENT})
+                ORDER BY market_id
+            """,
+            {"moment": moment.isoformat()},
+            use_row_factory=True,
+        )
+        return [DkgMarketModel(**dict(row)) for row in rows]
+
+    async def get_ended_markets_to_replay(
+        self, ended_after: datetime, moment: datetime
+    ) -> list[tuple[DkgMarketModel, DkgMarketResultModel]]:
+        rows = await self.__db_client.many(
+            f"""
+                SELECT
+                    {', '.join(_columns(DkgMarketModel))},
+                    outcome,
+                    reported_at,
+                    result_version AS version,
+                    result_decided_at AS decided_at
+                FROM dkg_markets
+                WHERE {_ENDED_IN_THE_WINDOW} AND replayed_version IS NOT result_version
+                ORDER BY market_id
+            """,
+            {"ended_after": ended_after.isoformat(), "moment": moment.isoformat()},
+            use_row_factory=True,
+        )
+        return [(DkgMarketModel(**dict(row)), DkgMarketResultModel(**dict(row))) for row in rows]
+
+    async def get_market_trades(
+        self, market_id: str, moment: datetime
+    ) -> list[DkgMarketTradeModel]:
+        rows = await self.__db_client.many(
+            f"""
+                SELECT {', '.join(_columns(DkgMarketTradeModel))} FROM dkg_market_trades
+                WHERE market_id = ? AND julianday(executed_at) <= julianday(?)
+                ORDER BY price_version
+            """,
+            [market_id, moment.isoformat()],
+            use_row_factory=True,
+        )
+        return [DkgMarketTradeModel(**dict(row)) for row in rows]
+
+    async def get_market_payouts(self, market_id: str) -> list[DkgMarketPayoutModel]:
+        rows = await self.__db_client.many(
+            f"""
+                SELECT {', '.join(_columns(DkgMarketPayoutModel))} FROM dkg_market_payouts
+                WHERE market_id = ?
+            """,
+            [market_id],
+            use_row_factory=True,
+        )
+        return [DkgMarketPayoutModel(**dict(row)) for row in rows]
+
+    async def mark_replayed(self, market_id: str, version: int) -> None:
+        await self.__db_client.update(
+            """
+                UPDATE dkg_markets
+                SET replayed_version = ?, updated_at = CURRENT_TIMESTAMP
+                WHERE market_id = ?
+            """,
+            [version, market_id],
+        )
+
+    async def get_replayed_payouts(
+        self, ended_after: datetime, moment: datetime
+    ) -> list[DkgMarketPayoutModel]:
+        rows = await self.__db_client.many(
+            f"""
+                SELECT {', '.join(_columns(DkgMarketPayoutModel))} FROM dkg_market_payouts
+                WHERE market_id IN (
+                    SELECT market_id FROM dkg_markets
+                    WHERE {_ENDED_IN_THE_WINDOW} AND replayed_version = result_version
+                )
+            """,
+            {"ended_after": ended_after.isoformat(), "moment": moment.isoformat()},
+            use_row_factory=True,
+        )
+        return [DkgMarketPayoutModel(**dict(row)) for row in rows]
+
+    async def save_trader_profits(
+        self, scored_at: datetime, profits: list[DkgTraderProfitModel]
+    ) -> None:
+        await self.__db_client.insert_many(
+            _insert_ignoring_repeats("dkg_trader_profits", DkgTraderProfitModel), _rows(profits)
+        )
+        await self.__db_client.insert(
+            """
+                INSERT INTO dkg_trader_scorings (scored_at) VALUES (?)
+            """,
+            [scored_at.isoformat()],
+        )
+
+    async def get_latest_trader_profits(self, scored_until: datetime) -> list[DkgTraderProfitModel]:
+        rows = await self.__db_client.many(
+            f"""
+                SELECT {', '.join(_columns(DkgTraderProfitModel))}
+                FROM dkg_trader_profits
+                WHERE julianday(scored_at) = (
+                    SELECT MAX(julianday(scored_at)) FROM dkg_trader_scorings
+                    WHERE julianday(scored_at) <= julianday(?)
+                )
+            """,
+            [scored_until.isoformat()],
+            use_row_factory=True,
+        )
+        return [DkgTraderProfitModel(**dict(row)) for row in rows]
+
+    async def get_vault_funding(self) -> DkgVaultFundingModel | None:
+        rows = await self.__db_client.many(
+            f"""
+                SELECT {', '.join(_columns(DkgVaultFundingModel))}
+                FROM dkg_rounds
+                ORDER BY julianday(deadline_at) DESC
+                LIMIT 1
+            """,
+            use_row_factory=True,
+        )
+        return DkgVaultFundingModel(**dict(rows[0])) if rows else None
+
+    async def get_last_trader_scoring(self) -> datetime | None:
+        row = await self.__db_client.one(
+            """
+                SELECT MAX(scored_at) FROM dkg_trader_scorings
             """
         )
         return datetime.fromisoformat(row[0]) if row[0] else None

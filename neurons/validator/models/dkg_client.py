@@ -1,4 +1,5 @@
 from datetime import datetime
+from decimal import Decimal
 
 from pydantic import BaseModel, JsonValue
 
@@ -24,6 +25,8 @@ class DkgRoundResponse(BaseModel):
     id: str
     deadline_at: datetime
     horizon_end_at: datetime
+    vault_share: float
+    vault_hotkey: str | None
     questions: list[DkgQuestionResponse]
 
 
@@ -88,3 +91,62 @@ class ScoringRun(BaseModel):
 
 class StoredScores(BaseModel):
     stored: int
+
+
+class OpenedMarket(BaseModel):
+    id: str
+    head_id: str
+    relation: str
+    tail_id: str
+    place_id: str | None
+    opens_at: datetime
+    ends_at: datetime
+    opening_price: list[Decimal]
+    liquidity: Decimal
+    subsidy_units: int
+    vault_address: str
+
+
+class OpenedMarketsPage(BaseModel):
+    markets: list[OpenedMarket]
+    next_offset: int | None
+
+
+class ExecutedTrade(BaseModel):
+    number: int
+    market_id: str
+    miner_uid: int
+    miner_hotkey: str
+    shares: list[str] | None
+    price: list[Decimal]
+    price_version: int
+    valid_until: datetime
+    limit_units: int
+    signature: str
+    executed_at: datetime
+
+
+class ExecutedTradesPage(BaseModel):
+    trades: list[ExecutedTrade]
+    next_after: int | None
+
+
+class MinerPayout(BaseModel):
+    miner_uid: int
+    miner_hotkey: str
+    payout_units: int
+
+
+class MarketResult(BaseModel):
+    market_id: str
+    version: int
+    # none when the market was reopened: it runs again and has no result
+    outcome: int | None
+    reported_at: datetime | None
+    decided_at: datetime
+    payouts: list[MinerPayout]
+
+
+class MarketResultsPage(BaseModel):
+    results: list[MarketResult]
+    next_offset: int | None

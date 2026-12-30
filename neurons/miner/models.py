@@ -1,4 +1,6 @@
 from datetime import datetime
+from decimal import Decimal
+from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, JsonValue
 
@@ -94,3 +96,82 @@ class Submission(BaseModel):
 class ForecastError(BaseModel):
     path: str
     message: str
+
+
+class MarketStatus(StrEnum):
+    OPENING = "opening"
+    OPEN = "open"
+    PAUSED = "paused"
+    ENDED = "ended"
+    RESOLVED = "resolved"
+    FINALIZING = "finalizing"
+    PAID = "paid"
+    VOIDED = "voided"
+
+
+class MarketResponse(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    id: str
+    head: str
+    relation: str
+    tail: str
+    place: str | None
+    opens_at: datetime
+    ends_at: datetime
+    price: list[Decimal]
+    price_version: int
+    liquidity: Decimal
+    vault_address: str
+    status: MarketStatus
+    status_until: datetime | None
+    disputable: bool
+    result_version: int | None
+    outcome: int | None
+    reported_at: datetime | None
+    reason: str | None
+    payout_units: int | None
+
+
+class DisputeResponse(BaseModel):
+    market_id: str
+    result_version: int | None
+    received_at: datetime
+
+
+class MarketsPage(BaseModel):
+    markets: list[MarketResponse]
+    next_offset: int | None
+
+
+class PositionResponse(BaseModel):
+    market_id: str
+    payoff: list[Decimal]
+    margin_units: int
+
+
+class PositionsPage(BaseModel):
+    positions: list[PositionResponse]
+    next_offset: int | None
+
+
+class TradeReceipt(BaseModel):
+    miner_hotkey: str
+    market_id: str
+    number: int
+    price_version: int
+    trade_signature: str
+    signer_hotkey: str
+    signature: str
+
+
+class TradeResponse(BaseModel):
+    number: int
+    price_version: int
+    price: list[Decimal]
+    margin_units: int
+    receipt: TradeReceipt
+
+
+class VaultInUse(BaseModel):
+    address: str | None

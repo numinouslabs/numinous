@@ -2,7 +2,7 @@ import asyncio
 import sqlite3
 import sys
 
-from bittensor import Subtensor, Wallet
+from bittensor import Subtensor, Wallet, storage
 
 from neurons.validator.db.client import DatabaseClient
 from neurons.validator.db.dkg_operations import DkgDatabaseOperations
@@ -11,9 +11,11 @@ from neurons.validator.scheduler.tasks_scheduler import TasksScheduler
 from neurons.validator.tasks.db_cleaner import DbCleaner
 from neurons.validator.tasks.db_vacuum import DbVacuum
 from neurons.validator.tasks.post_dkg_scores import PostDkgScores
+from neurons.validator.tasks.pull_dkg_markets import PullDkgMarkets
 from neurons.validator.tasks.pull_dkg_results import PullDkgResults
 from neurons.validator.tasks.pull_dkg_rounds import PullDkgRounds
 from neurons.validator.tasks.score_dkg_miners import ScoreDkgMiners
+from neurons.validator.tasks.score_dkg_traders import ScoreDkgTraders
 from neurons.validator.tasks.set_weights import SetWeights
 from neurons.validator.tasks.sync_miners_metadata import SyncMinersMetadata
 from neurons.validator.utils.common.event_loop import measure_event_loop_lag
@@ -44,6 +46,7 @@ async def main():
 
     async with Subtensor(settings.subtensor_connection) as chain_client:
         metagraph = await chain_client.subnets.metagraph(bt_netuid)
+        chain_id = await chain_client.query(storage.EVMChainId.ChainId)
 
         validator_hotkey = bt_wallet.hotkey.ss58_address
         validator_uid = metagraph.hotkeys.index(validator_hotkey)
@@ -79,6 +82,13 @@ async def main():
         logger=logger,
     )
 
+    pull_dkg_markets_task = PullDkgMarkets(
+        interval_seconds=600.0,
+        dkg_operations=dkg_operations,
+        dkg_client=dkg_client,
+        logger=logger,
+    )
+
     score_dkg_miners_task = ScoreDkgMiners(
         interval_seconds=300.0,
         dkg_operations=dkg_operations,
@@ -90,6 +100,13 @@ async def main():
         dkg_operations=dkg_operations,
         dkg_client=dkg_client,
         logger=logger,
+    )
+
+    score_dkg_traders_task = ScoreDkgTraders(
+        interval_seconds=300.0,
+        dkg_operations=dkg_operations,
+        logger=logger,
+        chain_id=chain_id,
     )
 
     set_weights_task = SetWeights(
@@ -121,7 +138,9 @@ async def main():
     scheduler.add(task=sync_miners_task)
     scheduler.add(task=pull_dkg_rounds_task)
     scheduler.add(task=pull_dkg_results_task)
+    scheduler.add(task=pull_dkg_markets_task)
     scheduler.add(task=score_dkg_miners_task)
+    scheduler.add(task=score_dkg_traders_task)
     scheduler.add(task=post_dkg_scores_task)
     scheduler.add(task=set_weights_task)
     scheduler.add(task=db_cleaner_task)

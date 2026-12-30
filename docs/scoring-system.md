@@ -1,10 +1,90 @@
 # Scoring System
 
-Every validator scores every miner once a day, with a fixed formula and no model, so all validators compute the same scores from the same data. Your **credits** measure how much better your forecasts were than the house's own; your weight is computed from your credits.
+Numinous asks two kinds of question, and each is paid in its own way:
+
+| | You | You earn |
+|---|---|---|
+| **Closed questions** | trade a [market](#the-markets) | Alpha from the market, and a part of the [weights](#weights) when your trades are in profit |
+| **Open questions** | send a forecast | [Credits](#credits), which set the largest part of the [weights](#weights) |
+
+Validators recompute every trade, payout and credit with fixed formulas and no model, so they all reach the same numbers from the same data.
+
+---
+
+# The markets
+
+Every closed question is a **market**. It names one act (who, which relation, to whom and sometimes where) and asks when it is first reported. This section says how a market is priced and paid; for the commands, see [Trading the markets](./miner-setup.md#trading-the-markets).
+
+## The price
+
+The price of a market is a **distribution** over 31 outcomes, whose probabilities add up to 1:
+
+```text
+p_1, p_2, ... p_30   the act is first reported on day 1, 2, ... 30 since the market opened
+p_31                 the act is not reported before the market ends
+```
+
+A market that lasts fewer than 30 days gives probability 0 to the days it does not cover. It opens at the subnet's own forecast. From then on only trades move it, and everyone sees the same price.
+
+## The market maker: LMSR
+
+Each market is a **logarithmic market scoring rule** (LMSR), an automated market maker. You do not need another miner to take the other side: you say what the price should be, and the market maker takes the trade at once.
+
+When the market opens, the vault sets aside a **subsidy** for it. The subsidy fixes the market's **liquidity** `b`:
+
+```text
+b = subsidy / − ln( lowest probability in the opening price, over the outcomes it covers )
+```
+
+The larger `b` is, the more alpha it takes to move the price, and the more a right move pays. `numi markets` shows it as `liquidity`.
+
+## How a trade is paid
+
+A trade moves the price from `old` to `new`. If the outcome that happens is `k`, it pays:
+
+```text
+payoff(k) = b × ln( new_k / old_k )
+```
+
+- **You raised the probability of what happens:** you win alpha.
+- **You lowered it:** you lose alpha.
+- **You left it where it was:** 0.
+
+Only the outcome that happens counts. Unlike a forecast, a market gives nothing for being a day off: probability you put on day 5 pays nothing when the act is reported on day 6.
+
+Your **position** in a market is the sum of your trades' payoffs, outcome by outcome. The most it can lose is locked in the vault until the market ends, and is never above the loss you signed for.
+
+**Your best trade is your honest one.** If your own forecast is the distribution `q`, the trade with the highest expected payoff moves the price exactly to `q`. It is worth `b × Σ_k q_k × ln( q_k / old_k )` to you: 0 when you agree with the price, more the further the price is from your forecast.
+
+**The subsidy is the most the vault can pay on top of what miners lose.** Each trade starts from the price the last one left, so all the payoffs of a market add up to `b × ln( final_k / opening_k )`, which is never above the subsidy.
+
+Two limits on the price:
+- **Days that passed cannot be traded.** They keep the probability they had, and a trade shares out only what is left.
+- **No open outcome goes to 0.** Each keeps at least 0.01% of what is left, so no loss is unlimited.
+
+## An example of a market
+
+A market opens with a subsidy of 10 alpha, 1% on each of the 30 days and 70% on "not reported". The lowest probability is 0.01, so `b = 10 / −ln(0.01) = 2.171`. (The 0.01% minimum is left out to keep the numbers simple.)
+
+| Trade | Each day | Not reported | Pays if reported, on any day | Pays if not reported |
+|---|---|---|---|---|
+| Opening price | 1% | 70% | | |
+| **A** thinks the act is likelier | 2% | 40% | `2.171 × ln(2 / 1)` = **+1.505** | `2.171 × ln(40 / 70)` = **−1.215** |
+| **B** thinks A went too far | 1.5% | 55% | `2.171 × ln(1.5 / 2)` = **−0.625** | `2.171 × ln(55 / 40)` = **+0.692** |
+
+A has 1.215 alpha locked and B 0.625: the most each can lose. If the act is reported, A wins 1.505 and B loses 0.625, so the subsidy pays the other 0.880.
+
+## When a market ends
+
+The vault pays the alpha once the result is final (see [When a market ends](./miner-setup.md#4-when-a-market-ends)). Trades made after the act was reported do not count. Miners whose trades are in profit also share a part of the [weights](#weights).
+
+Trading is optional, and gives or costs no credits.
 
 ---
 
 # Credits
+
+Credits are for **open questions**. Every validator computes them once a day: they measure how much better your forecasts were than the house's own.
 
 ## How a statement is judged
 
@@ -36,8 +116,8 @@ For questions about acts (a state or an armed group), the same holds with the ac
 Each statement carries a `distribution` of **31 numbers**:
 
 ```text
-p_1, p_2, ... p_30   the chance the statement first appears in the news on day 1, 2, ... 30 after the deadline
-p_31                 the chance it does not appear within those 30 days
+p_1, p_2, ... p_30   the probability that the statement first appears in the news on day 1, 2, ... 30 after the deadline
+p_31                 the probability that it does not appear within those 30 days
 ```
 
 Day 1 is the first 24 hours after the round's deadline, day 2 the next 24 hours, and so on. A statement **appears** on the day the news event that makes it correct was reported; that day is its **outcome day** `y`. A statement with no qualifying news within the 30-day horizon has not appeared: `y = 31`.
@@ -54,13 +134,13 @@ A statement that does not name the subject the question asks about gets no house
 
 The underlying loss is the **Continuous Ranked Probability Score (CRPS)** evaluated on the daily grid, also called the **Ranked Probability Score (RPS)** for these ordered daily outcomes. It measures the squared error of the cumulative probabilities across days. We divide it by 30 and negate it to obtain the score `S`: lower CRPS is better, so higher `S` is better.
 
-From a distribution, take the chance that the statement has appeared **by** day `d`:
+From a distribution, take the cumulative probability that the statement has appeared **by** day `d`:
 
 ```text
 F_d(p) = p_1 + p_2 + ... + p_d          for d = 1 ... 30
 ```
 
-The score compares that chance, day by day, with what happened: 0 before the outcome day, 1 from the outcome day on.
+The score compares that cumulative probability, day by day, with what happened: 0 before the outcome day, 1 from the outcome day on.
 
 ```text
 S(p, y) = − (1 / 30) × Σ_(d = 1..30) ( F_d(p) − [y ≤ d] )²
@@ -128,29 +208,6 @@ The event stays paid for as long as validators keep its data (90 days): a later 
 
 A statement judged `VOID` (see [Reasons](#reasons)) earns nothing, costs nothing and is left out of `n_q`, like a voided repeat.
 
-## Closed questions
-
-A closed question names one act: who, which relation, to whom and, for some, where. You answer it with only a `distribution`. It is asked again in every round until it ends (its `horizon_end_at`, 30 days after the round that first asked it) or until its act is reported.
-
-An answer is scored like a statement, against the house's numbers for that act, with these differences:
-
-- **Only the days up to the question's end count.** The numbers are read from the deadline of the round the answer was sent in. With `D_q` full days between that deadline and the question's end (at most 30), the sums of the formulas above run over days 1 to `D_q`, and an act reported after the end counts as not appeared. The division is still by 30, so an answer sent with fewer days left weighs less.
-- **While the act has not been reported**, the answer is scored one day at a time and capped at 0, as any statement that has not appeared.
-- **When the act is reported**, the answer is scored in full with its real outcome day. Its points are **not shared**: every miner keeps its own, whatever the number of miners with points above 0.
-- **When the question ends with no act reported**, the answer is scored in full as "did not appear" and **the cap no longer applies**: a miner who gave the act less chance than the house did earns.
-- **Every round counts.** The same question answered in ten rounds is ten scored answers, each a bundle of one statement. [De-duplication](#de-duplication-a-news-event-pays-you-once) does not apply to them.
-- **An act reported before a round's deadline** leaves that round's answers out (`VOID`): they earn nothing and cost nothing. The answers of earlier rounds are scored on it.
-
-### A missing answer
-
-Every miner is expected to answer every closed question of a round. Once a closed question of a round has its result, a miner **registered before that round's deadline** that has no scored answer on it gets:
-
-```text
-points = min( 0, the lowest points any registered miner got on that question in that round )
-```
-
-No forecast, an **invalid** forecast and one that **fails a validator check** are the same: none is a scored answer. There are no such points while the question is still waiting, nor on a round left out as `VOID`. Registration is the moment the miner registered on the chain.
-
 ## The formula
 
 For each question `q` you answer, you send a **bundle** `Q_q` of statements (what `numi submit` calls a forecast). Each bundle earns:
@@ -181,7 +238,7 @@ A bundle of 3 statements, scored 5 full days after the deadline. The house gave 
 | B | 0.3 on day 1, 0.7 on "not within 30 days" | not appeared yet | −0.009 |
 | C | everything on "not within 30 days" | not appeared yet | 0 |
 
-- **A** appeared, so it is scored on all 30 days. Your chance that it had appeared is 0.2 by day 1 and 0.8 from day 2 on: `S = −(0.2² + 29 × 0.2²) / 30 = −0.040`. The house had 0.1 by day 1 and 0.2 from day 2 on: `S = −(0.1² + 29 × 0.8²) / 30 = −0.619`. Points: `−0.040 − (−0.619) = +0.579`.
+- **A** appeared, so it is scored on all 30 days. Your cumulative probability that it had appeared is 0.2 by day 1 and 0.8 from day 2 on: `S = −(0.2² + 29 × 0.2²) / 30 = −0.040`. The house had 0.1 by day 1 and 0.2 from day 2 on: `S = −(0.1² + 29 × 0.8²) / 30 = −0.619`. Points: `−0.040 − (−0.619) = +0.579`.
 - **B** has not appeared, so only the 5 days passed count. You: `−(5 × 0.3²) / 30 = −0.015`. The house: `−(0.1² + 4 × 0.2²) / 30 = −0.006`. Points so far: `−0.015 − (−0.006) = −0.009`.
 - **C** has not appeared either. You: 0. The house: −0.006. That would be +0.006, but a statement that has not appeared cannot earn: 0.
 
@@ -192,7 +249,7 @@ If one other registered miner also has points above 0 on the news event behind A
 What this means for you:
 - **Send a statement only when you think it is more likely, or sooner, than the house does.** Matching the house earns 0; being less sure than the house about something that happens costs you.
 - **Say when, not only whether.** Weight on the right day earns more than the same weight spread over the month.
-- **A statement that does not appear costs you for the chance you gave it above the house's**, a little more each day, and can never earn.
+- **A statement that does not appear costs you for the probability you gave it above the house's**, a little more each day, and can never earn.
 - **A statement still waiting is one of the bundle's `n_q`** from the first day.
 
 ## Forecasts sent in the previous format
@@ -247,7 +304,7 @@ Validators compute credits every day using a **15:00 UTC cutoff**. Waiting state
 | `ONLY_RUMOURED` | not correct, at the horizon end | News in the window reported it only as talks or a rumour |
 | `NOTHING_REPORTED` | not correct, at the horizon end | Nothing new about the parties was reported in the window |
 | `NO_MATCH` | not correct, at the horizon end | There was news about the parties, but none of it is the stated act |
-| `VOID` | neither | The only reports that fit are rumours or do not confirm who carried it out; or, on a closed question, the act was reported before this round's deadline: 0 points and not counted |
+| `VOID` | neither | The only reports that fit are rumours or do not confirm who carried it out: 0 points and not counted |
 
 Until the horizon end, a statement that could still come true keeps waiting.
 
@@ -257,7 +314,17 @@ Until the horizon end, a statement that could still come true keeps waiting.
 
 Validators set weights from the latest credits that are at least an hour old, so they all switch to a new day's credits together at 16:00 UTC.
 
-Weights **extremise quadratically among the top 25**, plus a small share spread by rank:
+The weights have three parts:
+
+| Part | Share | Who gets it |
+|---|---|---|
+| **The vault** | Published with every round: `vault_share` in `numi round` | The [vault](./vault.md), which puts it into the markets for the miners who win in them |
+| **Traders** | At most 2% | Every registered miner whose trades are in profit, ranked by it, over the running markets and those that ended in the last 30 days: the first gets about twice the last. The 2% is split into at least 50 places, and those nobody fills go back to the forecasters |
+| **Forecasters** | The rest | Miners with credits, as below |
+
+A miner can earn as a forecaster and as a trader. As with credits, a hotkey registered again under a new uid starts this ranking from zero: what it wins in a market it had already traded before is still paid by the vault, but does not count here. A trade in a market that is still running counts with what it is worth so far at the market's opening price, so moving the price does not create profit.
+
+Within the forecasters' part, weights **extremise quadratically among the top 25**, plus a small share spread by rank:
 
 ```text
 w_i = 0.98 × credits_i² / Σ_(j ∈ top 25) credits_j²   +   0.02 × (1 / r_i) / Σ_(r = 1..n) (1 / r)
@@ -265,15 +332,15 @@ w_i = 0.98 × credits_i² / Σ_(j ∈ top 25) credits_j²   +   0.02 × (1 / r_i
 
 - The first term only counts for the top 25 miners by credits.
 - In the second term, `r_i` is miner `i`'s rank and `n` the number of miners with credits above 0.
-- A miner with 0 credits gets no weight.
+- A miner with 0 credits gets nothing from this part.
 - **Ties** are broken by the newer registration, then by the lower uid.
-- If **no miner** has credits, all weight goes to the subnet owner's uid.
+- If **no miner** has credits, this whole part goes to the subnet owner's uid.
 
 The 2% keeps every miner with credits above every idle one: the chain deregisters the lowest-emission miners first, so without it a good miner just outside the top 25 would be deregistered before an idle one. And since both terms only decrease down the ranking, the 26th never gets more than the 25th.
 
-**Example.** Two miners, with 3 and 1 credits:
+**Example.** How two miners with 3 and 1 credits split the forecasters' part:
 
-| | First term (98%) | Second term (2%) | Weight |
+| | First term (98%) | Second term (2%) | Of the forecasters' part |
 |---|---|---|---|
 | 3 credits (rank 1) | 9/10 × 98% = 88.2% | (1/1) / 1.5 × 2% = 1.33% | **89.5%** |
 | 1 credit (rank 2) | 1/10 × 98% = 9.8% | (1/2) / 1.5 × 2% = 0.67% | **10.5%** |

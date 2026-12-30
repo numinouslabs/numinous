@@ -1,10 +1,14 @@
 import tempfile
 from unittest.mock import MagicMock
 
+import freezegun
 import pytest
 
 from neurons.validator.db.client import DatabaseClient
 from neurons.validator.utils.logger.logger import NuminousLogger
+
+# freezing the clock scans every loaded module, and these are slow
+freezegun.configure(extend_ignore_list=["bittensor.evm", "eth_", "hexbytes", "jsonschema", "rlp"])
 
 
 @pytest.fixture(scope="function")

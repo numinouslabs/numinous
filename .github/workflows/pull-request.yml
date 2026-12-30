@@ -14,12 +14,12 @@ jobs:
     steps:
       - name: Set up Python
         id: setup-python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: "3.11"
 
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Check for Large Files
         run: |
@@ -42,7 +42,7 @@ jobs:
           echo "Formatted Python minor version: $VERSION_FORMATTED"
 
       - name: Restore cached dependencies
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@v5
         with:
           path: |
             /opt/hostedtoolcache/Python/${{ steps.setup-python.outputs.python-version }}/x64/lib/python${{ env.python_version_formatted }}/site-packages
@@ -80,3 +80,28 @@ jobs:
         run: |
           coverage run --source=./ --omit="tests/*,*/tests/*" -m pytest -v
           coverage report -m
+
+  contracts:
+    runs-on: ubuntu-latest
+
+    defaults:
+      run:
+        working-directory: contracts
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@v1
+        with:
+          version: v1.10.1
+
+      - name: Install forge-std
+        run: forge install foundry-rs/forge-std@v1.9.7 --no-git
+
+      - name: Format
+        run: forge fmt --check
+
+      - name: Tests
+        run: forge test

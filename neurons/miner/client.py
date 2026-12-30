@@ -1,26 +1,46 @@
 import hashlib
 import json
 import uuid
-from datetime import datetime, timezone
+from collections.abc import Sequence
+from datetime import date, datetime, timezone
+from decimal import Decimal
 from typing import Literal, NamedTuple
 from urllib.parse import quote
 
 import httpx
 from bittensor import http_auth
+from bittensor.evm import evm_network
 from bittensor_wallet import Keypair
 from jsonschema import Draft202012Validator
 from pydantic import JsonValue
 
 from neurons.miner.models import (
+    DisputeResponse,
     ForecastError,
     ForecastReceipt,
+    MarketResponse,
+    MarketsPage,
+    MarketStatus,
     MinerForecastResponse,
     MinerForecastsPage,
+    PositionResponse,
+    PositionsPage,
     QuestionResponse,
     RoundResponse,
     Submission,
+    TradeResponse,
+    VaultInUse,
 )
 from neurons.miner.sealing import SEALED_FORECAST_MAX_BYTES, receipt_message, seal, sign_forecast
+from neurons.miner.trading import (
+    PlannedTrade,
+    UnknownVault,
+    plan_exit,
+    plan_trade,
+    plan_trade_within,
+    signed_order,
+)
+from neurons.miner.vaults import listed_vault
 
 MinerEnv = Literal["test", "prod"]
 
@@ -29,6 +49,8 @@ class _Backend(NamedTuple):
     url: str
     hotkey: str
     receipt_signer: str
+    network: str
+    netuid: int
 
 
 BACKENDS: dict[MinerEnv, _Backend] = {
@@ -36,11 +58,15 @@ BACKENDS: dict[MinerEnv, _Backend] = {
         "https://numinous.earth",
         "5CyqMG9eDSHbNgsRW49e4SRSAGSaEWoiVVWv6fD7eWRPCuPB",
         "5EHw3u757wYSuLYK6RT5aBbeCUdAPsTuyqa6wi6MBLCdH3hD",
+        "finney",
+        6,
     ),
     "test": _Backend(
         "https://stg.numinous.earth",
         "5EgzbPFTqhpKwZQSVDe4PfDhKArvWMNEWXPJoiVTqKe1FW45",
         "5FnLD5YMV2UedmZDedtR9DJ2qPSD2K4LauaJh4yM6fBm7h6V",
+        "test",
+        155,
     ),
 }
 
@@ -64,6 +90,14 @@ class ForecastNotValid(Exception):
     def __init__(self, errors: list[ForecastError]):
         super().__init__(f"{len(errors)} errors")
         self.errors = errors
+
+
+class NotAnOpenMarket(Exception):
+    pass
+
+
+class NoPosition(Exception):
+    pass
 
 
 class AlreadySubmitted(Exception):
@@ -118,6 +152,7 @@ def forecast_errors(forecast: JsonValue, schema: dict[str, JsonValue]) -> list[F
 
 class MinerClient:
     def __init__(self, env: MinerEnv, hotkey: Keypair):
+        self._env = env
         self._backend = BACKENDS[env]
         self._hotkey = hotkey
 
@@ -284,6 +319,136 @@ class MinerClient:
                 + "; ".join(mismatches)
             )
 
+    def get_markets(self, statuses: Sequence[MarketStatus] = ()) -> list[MarketResponse]:
+        asked = "".join(f"&status={status}" for status in statuses)
+        markets: list[MarketResponse] = []
+        offset: int | None = 0
+        while offset is not None:
+            page = MarketsPage.model_validate(
+                self._signed_get(f"/api/v3/dkg/markets?limit=200&offset={offset}{asked}")
+            )
+            markets.extend(page.markets)
+            offset = page.next_offset
+        return markets
+
+    def get_vault_in_use(self) -> str | None:
+        return VaultInUse.model_validate(self._signed_get("/api/v3/dkg/markets/vault")).address
+
+    def get_positions(self) -> list[PositionResponse]:
+        positions: list[PositionResponse] = []
+        offset: int | None = 0
+        while offset is not None:
+            page = PositionsPage.model_validate(
+                self._signed_get(f"/api/v3/dkg/markets/positions?limit=200&offset={offset}")
+            )
+            positions.extend(page.positions)
+            offset = page.next_offset
+        return positions
+
+    def plan_trade(
+        self, market_id: str, shares: list[str], max_loss_units: int | None
+    ) -> PlannedTrade:
+        market, held = self._open_market(market_id), self._held(market_id)
+        moment = datetime.now(timezone.utc)
+        if max_loss_units is None:
+            return plan_trade(market, held, shares, moment)
+        return plan_trade_within(market, held, shares, moment, max_loss_units)
+
+    def plan_exit(self, market_id: str) -> PlannedTrade:
+        market = self._open_market(market_id)
+        held = self._held(market_id)
+        if held is None:
+            raise NoPosition(f"there is no position to exit in {market_id}")
+        return plan_exit(market, held, datetime.now(timezone.utc))
+
+    def sign_trade(self, trade: PlannedTrade) -> dict[str, object]:
+        if listed_vault(self._env, trade.market.vault_address) is None:
+            raise UnknownVault(
+                f"this market is on {trade.market.vault_address}, which is not a vault this "
+                "version of numi knows: update numi"
+            )
+        chain_id = evm_network(self._backend.network).chain_id
+        return signed_order(trade, self._hotkey, chain_id, datetime.now(timezone.utc))
+
+    def send_trade(self, trade: PlannedTrade, order: dict[str, object]) -> TradeResponse:
+        step = "exit" if trade.shares is None else "trades"
+        try:
+            answer = self._signed_post(f"/api/v3/dkg/markets/{trade.market.id}/{step}", order)
+        except BackendRejected as rejected:
+            if "does not cover" not in rejected.detail:
+                raise
+            raise BackendRejected(
+                rejected.status,
+                f"{rejected.detail} (this market is on the vault {trade.market.vault_address})",
+            ) from None
+        return TradeResponse.model_validate(answer)
+
+    def dispute(
+        self,
+        market_id: str,
+        result_version: int | None,
+        happened_on: date | None,
+        reason: str,
+        link: str | None,
+    ) -> DisputeResponse:
+        dispute = {
+            "result_version": result_version,
+            "happened_on": happened_on.isoformat() if happened_on else None,
+            "reason": reason,
+            "link": link,
+        }
+        return DisputeResponse.model_validate(
+            self._signed_post(f"/api/v3/dkg/markets/{market_id}/disputes", dispute)
+        )
+
+    @property
+    def hotkey(self) -> str:
+        return self._hotkey.ss58_address
+
+    def _open_market(self, market_id: str) -> MarketResponse:
+        for market in self.get_markets():
+            if market.id != market_id:
+                continue
+            if market.status is not MarketStatus.OPEN:
+                raise NotAnOpenMarket(f"{market_id} is {market.status}, not open for trading")
+            return market
+        raise NotAnOpenMarket(f"{market_id} is not a market open for trading")
+
+    def _held(self, market_id: str) -> list[Decimal] | None:
+        for position in self.get_positions():
+            if position.market_id == market_id:
+                return position.payoff
+        return None
+
+    def check_trade_receipt(
+        self, sent: TradeResponse, trade: PlannedTrade, trade_signature: str
+    ) -> None:
+        receipt = sent.receipt
+        received = (
+            receipt.signer_hotkey,
+            receipt.miner_hotkey,
+            receipt.market_id,
+            receipt.trade_signature,
+            (receipt.number, receipt.price_version),
+        )
+        expected = (
+            self._backend.receipt_signer,
+            self._hotkey.ss58_address,
+            trade.market.id,
+            trade_signature,
+            (sent.number, trade.market.price_version + 1),
+        )
+        message = (
+            f"{receipt.miner_hotkey}:{receipt.market_id}:{receipt.number}:"
+            f"{receipt.price_version}:{receipt.trade_signature}"
+        )
+        if received != expected or not Keypair(ss58_address=receipt.signer_hotkey).verify(
+            message.encode(), bytes.fromhex(receipt.signature)
+        ):
+            raise ReceiptInvalid(
+                f"the backend accepted trade {sent.number}, but its receipt does not match it"
+            )
+
     def _signed_get(self, path: str) -> JsonValue:
         headers = http_auth.sign(
             self._hotkey, method="GET", path=path, receiver_ss58=self._backend.hotkey
@@ -294,7 +459,7 @@ class MinerClient:
 
         return response.json()
 
-    def _signed_post(self, path: str, body: dict[str, str]) -> JsonValue:
+    def _signed_post(self, path: str, body: dict[str, object]) -> JsonValue:
         content = json.dumps(body).encode()
         headers = http_auth.sign(
             self._hotkey,
